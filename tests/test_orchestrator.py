@@ -1,0 +1,696 @@
+"""Unit-тесты task-orchestrator (unittest, моки HTTP и subprocess).
+
+Запуск из корня проекта:  python -m unittest discover -s tests
+"""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+import urllib.error
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+import config as cfgmod  # noqa: E402
+import git_utils  # noqa: E402
+import llm_client  # noqa: E402
+import orchestrator  # noqa: E402
+import prompts  # noqa: E402
+import storage  # noqa: E402
+from llm_client import LLMClient, LLMError, LLMResponse  # noqa: E402
+
+PY = sys.executable.replace("\\", "/")
+
+
+class FakeHTTPResponse:
+    def __init__(self, payload):
+        self._data = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
+
+    def read(self):
+        return self._data
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+class FakeOpener:
+    """Подменяет urllib opener: отдает заранее заданные ответы/исключения и запоминает запросы."""
+
+    def __init__(self, *results):
+        self.results = list(results)
+        self.requests = []
+
+    def open(self, req, timeout=None):
+        self.requests.append(req)
+        item = self.results.pop(0)
+        if isinstance(item, BaseException):
+            raise item
+        return FakeHTTPResponse(item)
+
+
+def http_error(code):
+    return urllib.error.HTTPError("http://x", code, "err", {}, io.BytesIO(b'{"error":"x"}'))
+
+
+class TempRepoTestCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="orch-test-")
+        self.root = Path(self.tmp).resolve()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def cli(self, *argv) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = orchestrator.main(["-C", str(self.root), *argv])
+        return code, out.getvalue(), err.getvalue()
+
+    def set_config(self, **updates):
+        path = cfgmod.config_path(self.root)
+        cfg = json.loads(path.read_text(encoding="utf-8"))
+        for key, value in updates.items():
+            cfg[key] = value
+        path.write_text(json.dumps(cfg), encoding="utf-8")
+
+    def state(self, task="T1"):
+        return json.loads((self.root / ".ai-tasks" / task / "state.json").read_text(encoding="utf-8"))
+
+
+# ===================================================================== init / config
+
+
+class TestInit(TempRepoTestCase):
+    def test_init_creates_default_config(self):
+        code, out, _ = self.cli("init")
+        self.assertEqual(code, 0)
+        cfg = json.loads(cfgmod.config_path(self.root).read_text(encoding="utf-8"))
+        self.assertEqual(set(cfg["roles"]), {"planner", "executor", "reviewer"})
+        self.assertEqual(cfg["roles"]["executor"]["provider"], "openai_compatible")
+        self.assertIn(".env", cfg["context"]["ignore_patterns"])
+        self.assertEqual(cfg["timeouts"]["check_seconds"], 120)
+        cfgmod.load_config(self.root)  # валиден
+
+    def test_init_refuses_overwrite_without_force(self):
+        self.cli("init")
+        path = cfgmod.config_path(self.root)
+        path.write_text('{"custom": true}', encoding="utf-8")
+        code, _, err = self.cli("init")
+        self.assertEqual(code, 1)
+        self.assertIn("--force", err)
+        self.assertEqual(path.read_text(encoding="utf-8"), '{"custom": true}')
+
+    def test_init_force_overwrites(self):
+        self.cli("init")
+        cfgmod.config_path(self.root).write_text("{}", encoding="utf-8")
+        code, _, _ = self.cli("init", "--force")
+        self.assertEqual(code, 0)
+        self.assertIn("roles", json.loads(cfgmod.config_path(self.root).read_text(encoding="utf-8")))
+
+    def test_invalid_config_reported(self):
+        self.cli("init")
+        cfgmod.config_path(self.root).write_text("{not json", encoding="utf-8")
+        with self.assertRaises(cfgmod.ConfigError):
+            cfgmod.load_config(self.root)
+        cfgmod.config_path(self.root).write_text(
+            json.dumps({"roles": {"planner": {"provider": "foo"}}}), encoding="utf-8")
+        with self.assertRaises(cfgmod.ConfigError):
+            cfgmod.load_config(self.root)
+
+    def test_help_for_every_command(self):
+        for cmd in ("init", "new", "plan", "run", "check", "review", "status"):
+            with self.subTest(cmd=cmd), contextlib.redirect_stdout(io.StringIO()) as out:
+                with self.assertRaises(SystemExit) as cm:
+                    orchestrator.main([cmd, "--help"])
+                self.assertEqual(cm.exception.code, 0)
+                self.assertIn("usage", out.getvalue())
+
+
+# ===================================================================== secrets
+
+
+class TestContextFiltering(TempRepoTestCase):
+    def setUp(self):
+        super().setUp()
+        self.ctx_cfg = cfgmod.default_config()["context"]
+        files = {
+            "app/main.py": "print('hello')\n",
+            ".env": "SECRET=1\n",
+            ".env.production": "SECRET=2\n",
+            "config/.ENV.local": "SECRET=3\n",
+            "certs/server.pem": "-----BEGIN-----\n",
+            "id.key": "KEY\n",
+            "node_modules/lib/index.js": "x\n",
+            ".git/config": "[core]\n",
+            "app/__pycache__/main.cpython-311.pyc": "bin\n",
+        }
+        for rel, text in files.items():
+            p = self.root / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(text, encoding="utf-8")
+
+    def test_is_ignored(self):
+        pats = self.ctx_cfg["ignore_patterns"]
+        for rel in (".env", ".env.local", "a/b/.env", "x.pem", "deep/dir/id.key", "node_modules/a.js",
+                    ".git/HEAD", "venv/lib/x.py", "src/__pycache__/m.pyc", ".ENV", "a\\b\\.env"):
+            self.assertTrue(storage.is_ignored(rel, pats), rel)
+        for rel in ("app/main.py", "envelope.py", "docs/key_points.md", "environment.md"):
+            self.assertFalse(storage.is_ignored(rel, pats), rel)
+
+    def test_secrets_never_read_explicit_files(self):
+        requested = ["app/main.py", ".env", ".env.production", "config/.ENV.local",
+                     "certs/server.pem", "id.key", "node_modules/lib/index.js", ".git/config"]
+        real_read_bytes = Path.read_bytes
+        opened = []
+
+        def spy(path_self):
+            opened.append(path_self.name)
+            return real_read_bytes(path_self)
+
+        with mock.patch.object(Path, "read_bytes", spy):
+            ctx = storage.collect_context(self.root, requested, self.ctx_cfg)
+        self.assertEqual(ctx.included, ["app/main.py"])
+        self.assertNotIn("SECRET", ctx.text)
+        self.assertNotIn("BEGIN", ctx.text)
+        self.assertEqual(opened, ["main.py"])  # секретные файлы даже не открывались
+        self.assertEqual(len(ctx.skipped), len(requested) - 1)
+
+    def test_secrets_filtered_on_directory_walk(self):
+        ctx = storage.collect_context(self.root, ["."], self.ctx_cfg)
+        self.assertEqual(ctx.included, ["app/main.py"])
+        self.assertNotIn("SECRET", ctx.text)
+
+    @unittest.skipIf(os.name == "nt", "symlink требует прав на Windows")
+    def test_symlink_to_secret_is_blocked(self):
+        os.symlink(self.root / ".env", self.root / "app" / "innocent.txt")
+        ctx = storage.collect_context(self.root, ["app/innocent.txt"], self.ctx_cfg)
+        self.assertEqual(ctx.included, [])
+        self.assertNotIn("SECRET", ctx.text)
+
+    def test_outside_root_is_blocked(self):
+        outside = Path(tempfile.mkdtemp())
+        try:
+            (outside / "x.py").write_text("OUTSIDE", encoding="utf-8")
+            ctx = storage.collect_context(self.root, [str(outside / "x.py"), "../x.py"], self.ctx_cfg)
+            self.assertEqual(ctx.included, [])
+            self.assertNotIn("OUTSIDE", ctx.text)
+        finally:
+            shutil.rmtree(outside)
+
+    def test_truncation(self):
+        (self.root / "big.txt").write_text("q" * 500, encoding="utf-8")
+        (self.root / "big2.txt").write_text("z" * 500, encoding="utf-8")
+        cfg = dict(self.ctx_cfg, max_file_chars=100, max_total_chars=150)
+        ctx = storage.collect_context(self.root, ["big.txt", "big2.txt", "app/main.py"], cfg)
+        self.assertEqual(ctx.text.count("q"), 100)
+        self.assertEqual(ctx.text.count("z"), 50)
+        self.assertIn("big.txt", ctx.truncated)
+        self.assertIn(("app/main.py", "превышен max_total_chars"), ctx.skipped)
+
+
+# ===================================================================== path traversal
+
+
+class TestApplySafety(TempRepoTestCase):
+    pats = cfgmod.default_config()["context"]["ignore_patterns"]
+
+    def test_parse_file_blocks(self):
+        text = (
+            "Вот изменения:\n<<<FILE: app/a.py>>>\nprint(1)\n<<<END_FILE>>>\n"
+            "<<<FILE: `app/b.py` >>>\n```python\nprint(2)\n```\n<<<END_FILE>>>\nготово"
+        )
+        self.assertEqual(storage.parse_file_blocks(text),
+                         [("app/a.py", "print(1)\n"), ("app/b.py", "print(2)\n")])
+
+    def test_valid_write(self):
+        written = storage.apply_file_blocks(self.root, [("pkg/new/mod.py", "x = 1\n")], self.pats)
+        self.assertEqual(written, ["pkg/new/mod.py"])
+        self.assertEqual((self.root / "pkg/new/mod.py").read_text(encoding="utf-8"), "x = 1\n")
+
+    def test_traversal_blocked(self):
+        outside_name = f"evil_{os.getpid()}.py"
+        for bad in (f"../{outside_name}", f"a/../../{outside_name}", "/tmp/" + outside_name,
+                    "..", ".", ""):
+            with self.subTest(path=bad), self.assertRaises(storage.SecurityError):
+                storage.apply_file_blocks(self.root, [(bad, "pwned\n")], self.pats)
+        self.assertFalse((self.root.parent / outside_name).exists())
+
+    def test_ignored_targets_blocked(self):
+        for bad in (".env", "conf/.env.local", "certs/x.pem", ".git/hooks/pre-commit",
+                    ".ai-tasks/T1/state.json"):
+            with self.subTest(path=bad), self.assertRaises(storage.SecurityError):
+                storage.apply_file_blocks(self.root, [(bad, "x\n")], self.pats)
+        self.assertFalse((self.root / ".env").exists())
+
+    def test_all_or_nothing(self):
+        with self.assertRaises(storage.SecurityError):
+            storage.apply_file_blocks(self.root, [("ok.py", "1\n"), ("../bad.py", "2\n")], self.pats)
+        self.assertFalse((self.root / "ok.py").exists())
+
+    @unittest.skipIf(os.name == "nt", "symlink требует прав на Windows")
+    def test_symlink_escape_blocked(self):
+        outside = Path(tempfile.mkdtemp())
+        try:
+            os.symlink(outside, self.root / "link")
+            with self.assertRaises(storage.SecurityError):
+                storage.apply_file_blocks(self.root, [("link/x.py", "1\n")], self.pats)
+            self.assertFalse((outside / "x.py").exists())
+        finally:
+            shutil.rmtree(outside)
+
+
+# ===================================================================== llm_client
+
+
+OPENAI_CFG = {
+    "provider": "openai_compatible", "base_url": "http://localhost:11434/v1/chat/completions",
+    "api_key_env": "", "model": "qwen", "temperature": 0.1, "max_tokens": 100,
+}
+ANTHROPIC_CFG = {
+    "provider": "anthropic", "base_url": "https://api.anthropic.com/v1/messages",
+    "api_key_env": "TEST_ANTHROPIC_KEY", "model": "claude-opus-5-5", "temperature": None,
+    "max_tokens": 1000,
+}
+
+
+class TestLLMClient(unittest.TestCase):
+    def run_client(self, cfg, *results, env=None):
+        opener = FakeOpener(*results)
+        client = LLMClient("executor", cfg, timeout=5, sleep=mock.Mock())
+        with mock.patch.dict(os.environ, env or {}, clear=False), \
+                mock.patch.object(LLMClient, "_opener", return_value=opener):
+            resp = client.complete("SYS", "USER")
+        return resp, opener, client
+
+    def test_openai_parsing_and_request(self):
+        payload = {"choices": [{"message": {"content": "hi"}, "finish_reason": "stop"}],
+                   "usage": {"prompt_tokens": 11, "completion_tokens": 7}}
+        resp, opener, _ = self.run_client(OPENAI_CFG, payload)
+        self.assertEqual((resp.text, resp.prompt_tokens, resp.completion_tokens), ("hi", 11, 7))
+        req = opener.requests[0]
+        body = json.loads(req.data)
+        self.assertEqual(body["messages"], [{"role": "system", "content": "SYS"},
+                                            {"role": "user", "content": "USER"}])
+        self.assertEqual((body["model"], body["temperature"], body["max_tokens"]), ("qwen", 0.1, 100))
+        self.assertIsNone(req.get_header("Authorization"))
+
+    def test_openai_bearer_and_missing_usage(self):
+        cfg = dict(OPENAI_CFG, api_key_env="TEST_OAI_KEY")
+        resp, opener, _ = self.run_client(cfg, {"choices": [{"message": {"content": "x"}}]},
+                                          env={"TEST_OAI_KEY": "sk-123"})
+        self.assertEqual((resp.prompt_tokens, resp.completion_tokens), (0, 0))
+        self.assertEqual(opener.requests[0].get_header("Authorization"), "Bearer sk-123")
+
+    def test_anthropic_parsing_and_headers(self):
+        payload = {"type": "message", "stop_reason": "end_turn",
+                   "content": [{"type": "thinking", "thinking": ""},
+                               {"type": "text", "text": "review text"}],
+                   "usage": {"input_tokens": 120, "output_tokens": 45}}
+        resp, opener, _ = self.run_client(ANTHROPIC_CFG, payload, env={"TEST_ANTHROPIC_KEY": "ak"})
+        self.assertEqual((resp.text, resp.prompt_tokens, resp.completion_tokens), ("review text", 120, 45))
+        req = opener.requests[0]
+        headers = {k.lower(): v for k, v in req.header_items()}
+        self.assertEqual(headers["x-api-key"], "ak")
+        self.assertEqual(headers["anthropic-version"], "2023-06-01")
+        self.assertEqual(headers["content-type"], "application/json")
+        body = json.loads(req.data)
+        self.assertEqual(body["system"], "SYS")
+        self.assertEqual(body["messages"], [{"role": "user", "content": "USER"}])
+        self.assertNotIn("temperature", body)  # null в конфиге → поле не отправляется
+
+    def test_anthropic_simple_content0(self):
+        r = llm_client.parse_anthropic_response(
+            {"content": [{"type": "text", "text": "ok"}], "usage": {"input_tokens": 1, "output_tokens": 2}})
+        self.assertEqual((r.text, r.prompt_tokens, r.completion_tokens), ("ok", 1, 2))
+
+    def test_anthropic_refusal(self):
+        with self.assertRaises(LLMError):
+            llm_client.parse_anthropic_response({"stop_reason": "refusal", "content": []})
+
+    def test_missing_api_key_env(self):
+        client = LLMClient("reviewer", ANTHROPIC_CFG)
+        with mock.patch.dict(os.environ, {}, clear=True), self.assertRaises(LLMError) as cm:
+            client.complete("s", "u")
+        self.assertIn("TEST_ANTHROPIC_KEY", str(cm.exception))
+
+    def test_invalid_json(self):
+        with self.assertRaises(LLMError) as cm:
+            self.run_client(OPENAI_CFG, b"<html>not json</html>")
+        self.assertIn("JSON", str(cm.exception))
+
+    def test_bad_structure(self):
+        with self.assertRaises(LLMError):
+            self.run_client(OPENAI_CFG, {"foo": 1})
+
+    def test_retry_on_retryable_status_and_timeout(self):
+        ok = {"choices": [{"message": {"content": "ok"}}]}
+        opener = FakeOpener(http_error(503), TimeoutError("timed out"), ok)
+        sleep = mock.Mock()
+        client = LLMClient("executor", OPENAI_CFG, sleep=sleep)
+        with mock.patch.object(LLMClient, "_opener", return_value=opener), \
+                contextlib.redirect_stderr(io.StringIO()):
+            resp = client.complete("s", "u")
+        self.assertEqual(resp.text, "ok")
+        self.assertEqual([c.args[0] for c in sleep.call_args_list], [2, 5])
+
+    def test_retry_exhausted(self):
+        opener = FakeOpener(http_error(429), http_error(500), http_error(502))
+        client = LLMClient("executor", OPENAI_CFG, sleep=mock.Mock())
+        with mock.patch.object(LLMClient, "_opener", return_value=opener), \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(LLMError):
+            client.complete("s", "u")
+        self.assertEqual(len(opener.requests), 3)
+
+    def test_no_retry_on_400(self):
+        opener = FakeOpener(http_error(400))
+        sleep = mock.Mock()
+        client = LLMClient("executor", OPENAI_CFG, sleep=sleep)
+        with mock.patch.object(LLMClient, "_opener", return_value=opener), self.assertRaises(LLMError):
+            client.complete("s", "u")
+        sleep.assert_not_called()
+
+
+# ===================================================================== prompts
+
+
+class TestPromptParsers(unittest.TestCase):
+    def test_plan_steps(self):
+        text = 'План\n```json\n{"steps": [{"title": "A", "files": ["a.py"]}, {"title": "B", "description": "d"}]}\n```'
+        steps = prompts.parse_plan_steps(text)
+        self.assertEqual([s["id"] for s in steps], [1, 2])
+        self.assertEqual(steps[0]["files"], ["a.py"])
+        self.assertTrue(all(s["status"] == "pending" for s in steps))
+        with self.assertRaises(prompts.PlanParseError):
+            prompts.parse_plan_steps("нет json")
+
+    def test_verdict(self):
+        self.assertEqual(prompts.parse_verdict("...\nVERDICT: APPROVED"), "APPROVED")
+        self.assertEqual(prompts.parse_verdict("**VERDICT:** CHANGES_REQUESTED"), "CHANGES_REQUESTED")
+        self.assertEqual(prompts.parse_verdict("непонятно"), "CHANGES_REQUESTED")
+
+
+# ===================================================================== workflow / statuses
+
+
+def fake_complete(*texts, tokens=(10, 5)):
+    responses = [LLMResponse(text=t, prompt_tokens=tokens[0], completion_tokens=tokens[1]) for t in texts]
+    return mock.patch.object(LLMClient, "complete", side_effect=responses)
+
+
+class TestWorkflowStatuses(TempRepoTestCase):
+    def setUp(self):
+        super().setUp()
+        self.cli("init")
+        self.set_config(checks=[f'"{PY}" -c "print(1)"'])
+
+    def test_new_no_plan(self):
+        code, _, _ = self.cli("new", "--task", "T1", "--spec", "Сделать X", "--no-plan")
+        self.assertEqual(code, 0)
+        st = self.state()
+        self.assertEqual((st["status"], st["steps"]), ("created", []))
+        self.assertTrue((self.root / ".ai-tasks/T1/logs").is_dir())
+        self.assertIn("Сделать X", (self.root / ".ai-tasks/T1/spec.md").read_text(encoding="utf-8"))
+        self.assertTrue((self.root / ".ai-tasks/T1/plan.md").exists())
+
+    def test_new_invalid_task_id_and_duplicate(self):
+        code, _, err = self.cli("new", "--task", "../x", "--spec", "s", "--no-plan")
+        self.assertEqual(code, 1)
+        self.assertIn("TASK_ID", err)
+        self.cli("new", "--task", "T1", "--spec", "s", "--no-plan")
+        code, _, _ = self.cli("new", "--task", "T1", "--spec", "s", "--no-plan")
+        self.assertEqual(code, 1)
+
+    def test_new_with_plan(self):
+        plan = 'Анализ\n```json\n{"steps": [{"title": "Шаг 1", "files": ["a.py"]}, {"title": "Шаг 2"}]}\n```'
+        with fake_complete(plan, tokens=(1000, 500)):
+            code, _, _ = self.cli("new", "--task", "T1", "--spec", "Сделать X")
+        self.assertEqual(code, 0)
+        st = self.state()
+        self.assertEqual(st["status"], "planned")
+        self.assertEqual([s["title"] for s in st["steps"]], ["Шаг 1", "Шаг 2"])
+        self.assertEqual(st["usage"]["planner"]["prompt_tokens"], 1000)
+        # 1000 * 4 / 1e6 + 500 * 20 / 1e6
+        self.assertAlmostEqual(st["usage"]["planner"]["estimated_cost_usd"], 0.014)
+        self.assertTrue((self.root / ".ai-tasks/T1/logs/plan_001.md").exists())
+        self.assertIn("Шаг 1", (self.root / ".ai-tasks/T1/plan.md").read_text(encoding="utf-8"))
+
+    def test_plan_command_relogs(self):
+        self.cli("new", "--task", "T1", "--spec", "s", "--no-plan")
+        plan = '```json\n{"steps": [{"title": "A"}]}\n```'
+        with fake_complete(plan, plan):
+            self.cli("plan", "--task", "T1")
+            self.cli("plan", "--task", "T1")
+        self.assertTrue((self.root / ".ai-tasks/T1/logs/plan_002.md").exists())
+        self.assertEqual(self.state()["status"], "planned")
+
+    def test_run_apply_check_review_cycle(self):
+        plan = '```json\n{"steps": [{"title": "Создать модуль", "files": ["app/mod.py"]}]}\n```'
+        with fake_complete(plan):
+            self.cli("new", "--task", "T1", "--spec", "s")
+
+        answer = "<<<FILE: app/mod.py>>>\nVALUE = 42\n<<<END_FILE>>>\nГотово."
+        with fake_complete(answer, tokens=(300, 100)) as m:
+            code, _, _ = self.cli("run", "--task", "T1", "--apply")
+        self.assertEqual(code, 0)
+        prompt = m.call_args.args[1]
+        self.assertIn("Создать модуль", prompt)
+        st = self.state()
+        self.assertEqual(st["status"], "in_progress")
+        self.assertEqual(st["steps"][0]["status"], "done")
+        self.assertEqual(st["steps"][0]["attempts"], 1)
+        self.assertEqual(st["steps"][0]["log_file"], ".ai-tasks/T1/logs/step_001.md")
+        self.assertEqual(st["usage"]["executor"]["prompt_tokens"], 300)
+        self.assertEqual((self.root / "app/mod.py").read_text(encoding="utf-8"), "VALUE = 42\n")
+
+        code, _, _ = self.cli("check", "--task", "T1")
+        self.assertEqual(code, 0)
+        st = self.state()
+        self.assertEqual(st["status"], "ready_for_review")
+        self.assertEqual(st["checks"][-1]["passed"], True)
+        self.assertEqual(st["checks"][-1]["log_file"], ".ai-tasks/T1/logs/check_001.log")
+
+        with mock.patch.object(git_utils, "git_available", return_value=True), \
+                mock.patch.object(git_utils, "is_git_repo", return_value=True), \
+                mock.patch.object(git_utils, "get_diff", return_value="diff --git a/app/mod.py b/app/mod.py\n+VALUE = 42"), \
+                mock.patch.object(git_utils, "get_status", return_value="?? app/mod.py"), \
+                fake_complete("## Замечания\n1. [major] нет тестов\nVERDICT: CHANGES_REQUESTED") as m:
+            self.cli("review", "--task", "T1")
+        self.assertIn("+VALUE = 42", m.call_args.args[1])
+        self.assertIn("RESULT: PASSED", m.call_args.args[1])  # лог проверок попал в промпт
+        st = self.state()
+        self.assertEqual(st["status"], "changes_requested")
+        self.assertEqual(st["reviews"][-1]["verdict"], "changes_requested")
+        self.assertIn("нет тестов", (self.root / ".ai-tasks/T1/review.md").read_text(encoding="utf-8"))
+
+        # Исправление замечаний: ревью попадает в промпт executor
+        with fake_complete("<<<FILE: tests/test_mod.py>>>\nassert True\n<<<END_FILE>>>") as m:
+            self.cli("run", "--task", "T1", "--desc", "Добавить тесты", "--apply")
+        self.assertIn("нет тестов", m.call_args.args[1])
+        self.assertEqual(self.state()["status"], "in_progress")
+        self.assertEqual(len(self.state()["steps"]), 2)
+
+        with mock.patch.object(git_utils, "git_available", return_value=True), \
+                mock.patch.object(git_utils, "is_git_repo", return_value=True), \
+                mock.patch.object(git_utils, "get_diff", return_value="diff"), \
+                mock.patch.object(git_utils, "get_status", return_value=""), \
+                fake_complete("Всё хорошо.\nVERDICT: APPROVED"):
+            self.cli("review", "--task", "T1")
+        st = self.state()
+        self.assertEqual(st["status"], "done")
+        self.assertEqual([r["review_id"] for r in st["reviews"]], [1, 2])
+
+    def test_check_failed(self):
+        self.cli("new", "--task", "T1", "--spec", "s", "--no-plan")
+        self.set_config(checks=[f'"{PY}" -c "print(1)"', f'"{PY}" -c "import sys; print(\'boom\'); sys.exit(3)"'])
+        code, _, _ = self.cli("check", "--task", "T1")
+        self.assertEqual(code, 1)
+        st = self.state()
+        self.assertEqual(st["status"], "checks_failed")
+        self.assertFalse(st["checks"][-1]["passed"])
+        log = (self.root / ".ai-tasks/T1/logs/check_001.log").read_text(encoding="utf-8")
+        self.assertIn("exit code: 3", log)
+        self.assertIn("boom", log)
+
+    def test_check_uses_subprocess_with_timeout(self):
+        self.cli("new", "--task", "T1", "--spec", "s", "--no-plan")
+        self.set_config(checks=["pytest -q"], timeouts={"llm_seconds": 10, "check_seconds": 7})
+        fake = subprocess.CompletedProcess("pytest -q", 0, "ok", "")
+        with mock.patch("runner.subprocess.run", return_value=fake) as run:
+            code, _, _ = self.cli("check", "--task", "T1")
+        self.assertEqual(code, 0)
+        kwargs = run.call_args.kwargs
+        self.assertEqual((run.call_args.args[0], kwargs["shell"], kwargs["timeout"]), ("pytest -q", True, 7))
+
+    def test_check_timeout(self):
+        self.cli("new", "--task", "T1", "--spec", "s", "--no-plan")
+        with mock.patch("runner.subprocess.run", side_effect=subprocess.TimeoutExpired("x", 1)):
+            code, _, _ = self.cli("check", "--task", "T1")
+        self.assertEqual(code, 1)
+        self.assertEqual(self.state()["status"], "checks_failed")
+
+    def test_run_apply_traversal_marks_step_failed(self):
+        self.cli("new", "--task", "T1", "--spec", "s", "--no-plan")
+        with fake_complete("<<<FILE: ../escape.py>>>\nx\n<<<END_FILE>>>"):
+            code, _, err = self.cli("run", "--task", "T1", "--desc", "do", "--apply")
+        self.assertEqual(code, 1)
+        self.assertIn("за пределы", err)
+        self.assertEqual(self.state()["steps"][0]["status"], "failed")
+        self.assertFalse((self.root.parent / "escape.py").exists())
+
+    def test_run_without_apply_writes_nothing(self):
+        self.cli("new", "--task", "T1", "--spec", "s", "--no-plan")
+        with fake_complete("<<<FILE: a.py>>>\nx\n<<<END_FILE>>>"):
+            code, _, _ = self.cli("run", "--task", "T1", "--desc", "do")
+        self.assertEqual(code, 0)
+        self.assertFalse((self.root / "a.py").exists())
+        self.assertEqual(self.state()["steps"][0]["status"], "in_progress")
+
+    def test_run_llm_error_marks_failed(self):
+        self.cli("new", "--task", "T1", "--spec", "s", "--no-plan")
+        with mock.patch.object(LLMClient, "complete", side_effect=LLMError("down")):
+            code, _, err = self.cli("run", "--task", "T1", "--desc", "do")
+        self.assertEqual(code, 1)
+        self.assertIn("down", err)
+        self.assertEqual(self.state()["steps"][0]["status"], "failed")
+        self.assertTrue((self.root / ".ai-tasks/T1/logs/step_001.md").exists())
+
+    def test_run_secret_not_sent_to_executor(self):
+        (self.root / ".env").write_text("API_KEY=supersecret", encoding="utf-8")
+        (self.root / "a.py").write_text("print('a')", encoding="utf-8")
+        self.cli("new", "--task", "T1", "--spec", "s", "--no-plan")
+        with fake_complete("ok") as m, contextlib.redirect_stderr(io.StringIO()):
+            self.cli("run", "--task", "T1", "--desc", "do", "--files", "a.py", ".env")
+        self.assertIn("print('a')", m.call_args.args[1])
+        self.assertNotIn("supersecret", m.call_args.args[1])
+
+    def test_state_written_atomically(self):
+        self.cli("new", "--task", "T1", "--spec", "s", "--no-plan")
+        task_dir = self.root / ".ai-tasks/T1"
+        with mock.patch("storage.os.replace", wraps=os.replace) as rep:
+            storage.TaskStorage(self.root, "T1").save_state(self.state())
+        src, dst = rep.call_args.args
+        self.assertEqual(Path(src).name, "state.json.tmp")
+        self.assertEqual(Path(dst).name, "state.json")
+        self.assertFalse((task_dir / "state.json.tmp").exists())
+
+    def test_status_output(self):
+        self.cli("new", "--task", "T1", "--spec", "s", "--no-plan")
+        self.cli("new", "--task", "T2", "--spec", "s", "--no-plan")
+        code, out, _ = self.cli("status")
+        self.assertEqual(code, 0)
+        self.assertIn("T1", out)
+        self.assertIn("T2", out)
+        code, out, _ = self.cli("status", "--task", "T1")
+        self.assertEqual(code, 0)
+        for word in ("planner", "executor", "reviewer", "created"):
+            self.assertIn(word, out)
+
+
+# ===================================================================== real git (если есть)
+
+
+@unittest.skipUnless(shutil.which("git"), "git не установлен")
+class TestGitDiff(TempRepoTestCase):
+    def git(self, *args):
+        subprocess.run(["git", *args], cwd=self.root, check=True, capture_output=True)
+
+    def test_diff_filters_secrets_and_includes_untracked(self):
+        self.git("init", "-q")
+        self.git("config", "user.email", "t@example.com")
+        self.git("config", "user.name", "t")
+        (self.root / "a.py").write_text("a = 1\n", encoding="utf-8")
+        (self.root / "conf.pem").write_text("old\n", encoding="utf-8")
+        self.git("add", ".")
+        self.git("commit", "-qm", "init")
+        (self.root / "a.py").write_text("a = 2\n", encoding="utf-8")
+        (self.root / "conf.pem").write_text("SECRETPEM\n", encoding="utf-8")
+        (self.root / "new.py").write_text("b = 3\n", encoding="utf-8")
+        (self.root / ".env").write_text("SECRETENV\n", encoding="utf-8")
+        (self.root / ".ai-tasks").mkdir()
+        (self.root / ".ai-tasks" / "x.json").write_text("{}", encoding="utf-8")
+        pats = cfgmod.default_config()["context"]["ignore_patterns"]
+        diff = git_utils.get_diff(self.root, None, pats)
+        self.assertIn("+a = 2", diff)
+        self.assertIn("+b = 3", diff)
+        self.assertNotIn("SECRET", diff)
+        self.assertNotIn(".ai-tasks", diff)
+        status = git_utils.get_status(self.root, pats)
+        self.assertIn("new.py", status)
+        self.assertNotIn(".env", status)
+
+
+# ===================================================================== DoD: e2e против локального сервера
+
+
+class _MockOpenAIHandler(BaseHTTPRequestHandler):
+    reply = "<<<FILE: calc.py>>>\ndef add(a, b):\n    return a + b\n<<<END_FILE>>>\nДобавлена функция add."
+    received: list = []
+
+    def do_POST(self):  # noqa: N802
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        type(self).received.append(body)
+        data = json.dumps({
+            "choices": [{"message": {"role": "assistant", "content": self.reply}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 50, "completion_tokens": 20},
+        }).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *a):
+        pass
+
+
+class TestEndToEndLocal(TempRepoTestCase):
+    """new --no-plan → run --apply (реальный HTTP к локальному мок-серверу) → check → status."""
+
+    def test_full_offline_flow(self):
+        server = HTTPServer(("127.0.0.1", 0), _MockOpenAIHandler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            self.cli("init")
+            cfg = json.loads(cfgmod.config_path(self.root).read_text(encoding="utf-8"))
+            cfg["roles"]["executor"]["base_url"] = f"http://127.0.0.1:{server.server_port}/v1/chat/completions"
+            cfg["checks"] = [f'"{PY}" -c "from calc import add; assert add(2, 3) == 5"']
+            cfgmod.config_path(self.root).write_text(json.dumps(cfg), encoding="utf-8")
+
+            self.assertEqual(self.cli("new", "--task", "T1", "--spec", "Функция add", "--no-plan")[0], 0)
+            # Прокси из окружения не должен мешать запросу на localhost.
+            with mock.patch.dict(os.environ, {"HTTP_PROXY": "http://127.0.0.1:9", "http_proxy": "http://127.0.0.1:9"}):
+                code, out, err = self.cli("run", "--task", "T1", "--desc", "Создать calc.py", "--apply")
+            self.assertEqual(code, 0, err)
+            self.assertTrue((self.root / "calc.py").exists())
+            self.assertEqual(_MockOpenAIHandler.received[-1]["model"], "qwen2.5-coder:14b")
+
+            code, _, err = self.cli("check", "--task", "T1")
+            self.assertEqual(code, 0, err)
+            self.assertEqual(self.state()["status"], "ready_for_review")
+
+            code, out, _ = self.cli("status", "--task", "T1")
+            self.assertEqual(code, 0)
+            self.assertIn("ready_for_review", out)
+            self.assertIn("1/1", out)
+            self.assertEqual(self.state()["usage"]["executor"]["prompt_tokens"], 50)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+
+if __name__ == "__main__":
+    unittest.main()
