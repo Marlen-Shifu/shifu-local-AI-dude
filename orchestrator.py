@@ -65,7 +65,10 @@ def write_llm_log(path: Path, role: str, role_cfg: dict, system: str, user: str,
 def gather_files(root: Path, cfg: dict, files: list[str]) -> storage.ContextResult:
     ctx = storage.collect_context(root, files, cfg["context"])
     for path, reason in ctx.skipped:
-        warn(f"файл пропущен: {path} ({reason})")
+        if reason == "файл не существует":
+            info(f"  новый файл (будет создан): {path}")
+        else:
+            warn(f"файл пропущен: {path} ({reason})")
     for path in ctx.truncated:
         warn(f"файл усечен: {path}")
     return ctx
@@ -79,17 +82,19 @@ def cmd_init(args, root: Path) -> int:
         path = cfgmod.init_config(root, force=args.force)
     except cfgmod.ConfigError as exc:
         raise CommandError(str(exc)) from exc
+    storage.ensure_memory(root)
     info(f"Создан {path}")
+    info(f"Память проекта: {storage.memory_path(root)} — опишите проект, она попадет в каждый запрос.")
     return EXIT_OK
 
 
-def do_plan(st: TaskStorage, cfg: dict, files: list[str]) -> list[dict]:
+def do_plan(st: TaskStorage, cfg: dict, files: list[str], note: str = "") -> list[dict]:
     """Вызов planner: лог plan_NNN.md, plan.md, шаги в state.json, статус planned."""
     spec = st.read_spec()
     if not spec.strip():
         raise CommandError(f"spec.md задачи {st.task_id} пуст.")
     ctx = gather_files(st.root, cfg, files or [])
-    user = prompts.build_planner_prompt(spec, ctx.text)
+    user = prompts.build_planner_prompt(spec, ctx.text, storage.load_memory(st.root), note)
     _, log_path = st.next_log_path("plan", "md")
     role_cfg = cfg["roles"]["planner"]
     try:
@@ -128,7 +133,7 @@ PLAN_TEMPLATE = """# План задачи {task_id}
 
 
 def cmd_new(args, root: Path) -> int:
-    st = TaskStorage(root, args.task)
+    st = TaskStorage(root, args.task or storage.next_task_id(root))
     if args.spec_file:
         spec_path = Path(args.spec_file)
         if not spec_path.is_file():
@@ -140,8 +145,10 @@ def cmd_new(args, root: Path) -> int:
         raise CommandError("Описание задачи пустое.")
 
     cfg = None if args.no_plan else cfgmod.load_config(root)  # проверяем конфиг до создания задачи
-    st.create()
+    state = st.create()
     st.write_spec(spec)
+    state["title"] = (args.title or spec.strip().splitlines()[0]).strip()[:120]
+    st.save_state(state)
     info(f"Создана задача {st.task_id}: {st.rel(st.dir)}")
 
     if args.no_plan:
@@ -156,7 +163,30 @@ def cmd_plan(args, root: Path) -> int:
     st = TaskStorage(root, args.task)
     st.require()
     cfg = cfgmod.load_config(root)
-    do_plan(st, cfg, args.files or [])
+    do_plan(st, cfg, args.files or [], args.note or "")
+    return EXIT_OK
+
+
+def cmd_options(args, root: Path) -> int:
+    st = TaskStorage(root, args.task)
+    st.require()
+    cfg = cfgmod.load_config(root)
+    ctx = gather_files(root, cfg, args.files or [])
+    user = prompts.build_options_prompt(st.read_spec(), storage.load_memory(root), ctx.text)
+    _, log_path = st.next_log_path("options", "md")
+    role_cfg = cfg["roles"]["planner"]
+    try:
+        resp = call_llm("planner", cfg, prompts.OPTIONS_SYSTEM, user)
+    except LLMError as exc:
+        write_llm_log(log_path, "planner", role_cfg, prompts.OPTIONS_SYSTEM, user, None, str(exc))
+        raise
+    write_llm_log(log_path, "planner", role_cfg, prompts.OPTIONS_SYSTEM, user, resp)
+    storage.atomic_write_text(st.options_path, resp.text.rstrip() + "\n")
+    state = st.load_state()
+    storage.add_usage(state, "planner", resp.prompt_tokens, resp.completion_tokens, role_cfg)
+    st.save_state(state)
+    info(resp.text)
+    info(f"\nВарианты сохранены: {st.rel(st.options_path)}. Выберите и запустите: plan --task {st.task_id} --note \"Вариант N ...\"")
     return EXIT_OK
 
 
@@ -187,6 +217,37 @@ def select_step(state: dict, step_no: int | None, desc: str | None, files: list[
 
 
 def cmd_run(args, root: Path) -> int:
+    if getattr(args, "all", False):
+        return run_all(args, root)
+    return run_one(args, root)
+
+
+def run_all(args, root: Path) -> int:
+    """Выполняет все шаги pending/failed подряд с --apply, затем check. Стоп на первой ошибке."""
+    st = TaskStorage(root, args.task)
+    st.require()
+    if args.step is not None or args.desc:
+        raise CommandError("--all нельзя сочетать с --step/--desc.")
+    args.apply = True
+    done_ids: set[int] = set()
+    while True:
+        state = st.load_state()
+        todo = [s for s in state.get("steps", []) if s["status"] in ("pending", "failed") and s["id"] not in done_ids]
+        if not todo:
+            break
+        args.step = todo[0]["id"]
+        done_ids.add(args.step)
+        code = run_one(args, root)
+        if code != EXIT_OK:
+            info(f"Остановка: шаг #{args.step} завершился ошибкой.")
+            return code
+    if not done_ids:
+        raise CommandError("Нет шагов в статусе pending/failed.")
+    info("Все шаги выполнены, запускаю проверки.")
+    return cmd_check(args, root)
+
+
+def run_one(args, root: Path) -> int:
     st = TaskStorage(root, args.task)
     st.require()
     cfg = cfgmod.load_config(root)
@@ -199,7 +260,8 @@ def cmd_run(args, root: Path) -> int:
     ctx = gather_files(root, cfg, files)
 
     review = st.last_review() if prev_status == "changes_requested" else ""
-    user = prompts.build_executor_prompt(st.read_spec(), st.read_plan(), step, ctx.text, review, extra)
+    user = prompts.build_executor_prompt(st.read_spec(), st.read_plan(), step, ctx.text, review, extra,
+                                         storage.load_memory(root))
 
     step["status"] = "in_progress"
     step["attempts"] = int(step.get("attempts", 0)) + 1
@@ -313,7 +375,8 @@ def cmd_review(args, root: Path) -> int:
     if last_check:
         check_log = last_check.read_text(encoding="utf-8", errors="replace")[-cfg["context"]["max_file_chars"]:]
 
-    user = prompts.build_reviewer_prompt(st.read_spec(), st.read_plan(), check_log, status, diff)
+    user = prompts.build_reviewer_prompt(st.read_spec(), st.read_plan(), check_log, status, diff,
+                                         storage.load_memory(root))
     review_id, log_path = st.next_log_path("review", "md")
     role_cfg = cfg["roles"]["reviewer"]
     try:
@@ -363,7 +426,7 @@ def cmd_status(args, root: Path) -> int:
         state = st.load_state()
         steps = state.get("steps", [])
         done = sum(1 for s in steps if s["status"] == "done")
-        info(f"Задача:   {state['task_id']}")
+        info(f"Задача:   {state['task_id']} — {state.get('title', '')}")
         info(f"Статус:   {state['status']}")
         info(f"Создана:  {state.get('created_at')}   обновлена: {state.get('updated_at')}")
         info(f"Шаги:     {done}/{len(steps)} выполнено")
@@ -407,8 +470,9 @@ def cmd_status(args, root: Path) -> int:
         steps = state.get("steps", [])
         done = sum(1 for s in steps if s["status"] == "done")
         tokens, cost = _totals(state)
-        rows.append([tid, state.get("status", "?"), f"{done}/{len(steps)}", tokens, f"{cost:.4f}"])
-    info(_table(["TASK_ID", "статус", "шаги", "токены", "USD"], rows))
+        rows.append([tid, state.get("status", "?"), f"{done}/{len(steps)}", tokens, f"{cost:.4f}",
+                     state.get("title", "")[:50]])
+    info(_table(["TASK_ID", "статус", "шаги", "токены", "USD", "название"], rows))
     return EXIT_OK
 
 
@@ -429,7 +493,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(func=cmd_init)
 
     s = sub.add_parser("new", help="создать задачу (и запросить план)", description="Создать задачу и (по умолчанию) получить план от planner.")
-    s.add_argument("--task", required=True, help="ID задачи: [A-Za-z0-9_-]+")
+    s.add_argument("--task", help="ID задачи: [A-Za-z0-9_-]+ (по умолчанию — следующий TASK-NNN)")
+    s.add_argument("--title", help="короткое название тикета (по умолчанию — первая строка описания)")
     g = s.add_mutually_exclusive_group(required=True)
     g.add_argument("--spec", help="текст описания задачи")
     g.add_argument("--spec-file", help="файл с описанием задачи")
@@ -439,7 +504,13 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("plan", help="(пере)построить план задачи", description="Вызвать planner и перезаписать plan.md и шаги.")
     s.add_argument("--task", required=True)
     s.add_argument("--files", nargs="+", metavar="FILE", help="файлы/каталоги контекста")
+    s.add_argument("--note", help="выбранный вариант решения или указания для планировщика")
     s.set_defaults(func=cmd_plan)
+
+    s = sub.add_parser("options", help="варианты решения от planner", description="Попросить planner предложить 2–3 варианта решения с плюсами и минусами.")
+    s.add_argument("--task", required=True)
+    s.add_argument("--files", nargs="+", metavar="FILE", help="файлы/каталоги контекста")
+    s.set_defaults(func=cmd_options)
 
     s = sub.add_parser("run", help="выполнить шаг через executor", description="Выполнить шаг плана (или разовый шаг) моделью executor.")
     s.add_argument("--task", required=True)
@@ -447,6 +518,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--desc", help="описание разового шага (или доп. указания при --step)")
     s.add_argument("--files", nargs="+", metavar="FILE", help="файлы контекста (вместо files шага)")
     s.add_argument("--apply", action="store_true", help="записать на диск файлы из блоков <<<FILE: ...>>>")
+    s.add_argument("--all", action="store_true", help="выполнить все оставшиеся шаги подряд (с --apply), затем check")
     s.set_defaults(func=cmd_run)
 
     s = sub.add_parser("check", help="запустить команды проверки", description="Последовательно выполнить команды 'checks' из config.json.")

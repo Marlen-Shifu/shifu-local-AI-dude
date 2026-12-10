@@ -1,0 +1,365 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>task-orchestrator</title>
+<style>
+  :root {
+    --bg: #f6f6f4; --panel: #ffffff; --ink: #1d1d1b; --muted: #6b6b66; --line: #e4e3df;
+    --accent: #3b5bdb; --accent-soft: #e8edff; --ok: #2f7d4f; --ok-soft: #e4f3ea;
+    --warn: #a15c00; --warn-soft: #fbf0dc; --bad: #b42318; --bad-soft: #fdeceb;
+    --radius: 8px; --mono: ui-monospace, "SF Mono", Menlo, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #161615; --panel: #1f1f1d; --ink: #ecebe6; --muted: #9a9993; --line: #33332f;
+      --accent: #8ea4ff; --accent-soft: #252c47; --ok: #6cc28f; --ok-soft: #1d3326;
+      --warn: #e5a64b; --warn-soft: #3a2d17; --bad: #f08a80; --bad-soft: #3d2120;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+         background: var(--bg); color: var(--ink); display: flex; height: 100vh; overflow: hidden; }
+  button { font: inherit; cursor: pointer; border: 1px solid var(--line); background: var(--panel);
+           color: var(--ink); border-radius: 6px; padding: 6px 12px; }
+  button:hover:not(:disabled) { border-color: var(--muted); }
+  button:disabled { opacity: .45; cursor: default; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.link { border: none; background: none; color: var(--muted); padding: 4px 0; text-align: left; }
+  button.link:hover { color: var(--ink); }
+  input, textarea, select { font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--line);
+                            border-radius: 6px; padding: 7px 9px; width: 100%; }
+  textarea { font-family: var(--mono); font-size: 13px; resize: vertical; }
+  label { display: block; font-size: 12px; color: var(--muted); margin: 10px 0 4px; }
+
+  /* sidebar */
+  aside { width: 232px; flex: none; border-right: 1px solid var(--line); padding: 16px 12px;
+          display: flex; flex-direction: column; gap: 4px; overflow-y: auto; }
+  .brand { font-weight: 650; padding: 0 8px 12px; }
+  .side-h { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); padding: 12px 8px 4px; }
+  .proj { display: flex; justify-content: space-between; padding: 6px 8px; border-radius: 6px; cursor: pointer; }
+  .proj:hover { background: var(--line); }
+  .proj.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+  .proj small { color: var(--muted); font-variant-numeric: tabular-nums; }
+  aside .link { padding: 6px 8px; }
+
+  /* main */
+  main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  header { display: flex; align-items: center; gap: 8px; padding: 14px 20px; border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 17px; margin: 0 auto 0 0; }
+  header .path { color: var(--muted); font: 12px var(--mono); margin-left: 8px; font-weight: 400; }
+  .board { flex: 1; display: grid; grid-template-columns: repeat(4, minmax(220px, 1fr)); gap: 14px;
+           padding: 16px 20px; overflow: auto; align-items: start; }
+  .col-h { display: flex; justify-content: space-between; font-weight: 600; font-size: 13px; padding: 0 2px 8px; }
+  .col-h small { color: var(--muted); font-weight: 400; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px;
+          margin-bottom: 8px; cursor: pointer; }
+  .card:hover { border-color: var(--muted); }
+  .card .id { font: 11px var(--mono); color: var(--muted); }
+  .card .t { margin: 2px 0 8px; font-weight: 500; }
+  .card .meta { display: flex; gap: 8px; align-items: center; font-size: 12px; color: var(--muted); }
+  .card.running { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+  .bar { flex: 1; height: 4px; background: var(--line); border-radius: 2px; overflow: hidden; }
+  .bar i { display: block; height: 100%; background: var(--ok); }
+  .badge { display: inline-block; font-size: 11px; padding: 1px 7px; border-radius: 10px; background: var(--line); color: var(--muted); white-space: nowrap; }
+  .b-planned, .b-created { background: var(--accent-soft); color: var(--accent); }
+  .b-done { background: var(--ok-soft); color: var(--ok); }
+  .b-ready_for_review { background: var(--accent-soft); color: var(--accent); }
+  .b-checks_failed, .b-failed { background: var(--bad-soft); color: var(--bad); }
+  .b-changes_requested, .b-in_progress { background: var(--warn-soft); color: var(--warn); }
+  .empty { color: var(--muted); padding: 40px; text-align: center; }
+
+  /* drawer */
+  .drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(760px, 92vw); background: var(--panel);
+            border-left: 1px solid var(--line); box-shadow: -8px 0 24px rgba(0,0,0,.08); display: none; flex-direction: column; }
+  .drawer.open { display: flex; }
+  .d-head { padding: 16px 20px 0; }
+  .d-head .row { display: flex; align-items: center; gap: 8px; }
+  .d-head h2 { font-size: 16px; margin: 4px 0 10px; }
+  .actions { display: flex; flex-wrap: wrap; gap: 6px; padding-bottom: 12px; }
+  .tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line); padding: 0 20px; }
+  .tabs button { border: none; border-bottom: 2px solid transparent; border-radius: 0; background: none; color: var(--muted); padding: 8px 10px; }
+  .tabs button.on { color: var(--ink); border-bottom-color: var(--accent); }
+  .d-body { flex: 1; overflow-y: auto; padding: 16px 20px 40px; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 500; font-size: 12px; }
+  td.num { font-variant-numeric: tabular-nums; text-align: right; }
+  pre.out { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 10px; font: 12px/1.5 var(--mono);
+            white-space: pre-wrap; word-break: break-word; max-height: 60vh; overflow: auto; margin: 0; }
+  .md h1, .md h2, .md h3 { font-size: 14px; margin: 16px 0 6px; }
+  .md pre { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 10px; overflow: auto; font: 12px var(--mono); }
+  .md code { font: 12px var(--mono); background: var(--bg); padding: 1px 4px; border-radius: 3px; }
+  .md pre code { padding: 0; background: none; }
+  .md ul, .md ol { padding-left: 22px; margin: 6px 0; }
+  .md p { margin: 6px 0; }
+  .sec { margin-bottom: 18px; }
+  .sec h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 6px; }
+  .logs button { display: block; font: 12px var(--mono); }
+  .hint { color: var(--muted); font-size: 12px; }
+  .spin { display: inline-block; width: 10px; height: 10px; border: 2px solid var(--accent); border-right-color: transparent;
+          border-radius: 50%; animation: s .8s linear infinite; vertical-align: -1px; }
+  @keyframes s { to { transform: rotate(360deg); } }
+
+  /* modal */
+  .modal-bg { position: fixed; inset: 0; background: rgba(0,0,0,.35); display: none; align-items: center; justify-content: center; z-index: 10; }
+  .modal-bg.open { display: flex; }
+  .modal { background: var(--panel); border-radius: 10px; width: min(720px, 94vw); max-height: 90vh; display: flex; flex-direction: column; padding: 18px 20px; }
+  .modal h2 { font-size: 16px; margin: 0 0 4px; }
+  .modal .body { overflow-y: auto; }
+  .modal .foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+  .toast { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); background: var(--ink); color: var(--bg);
+           padding: 8px 14px; border-radius: 6px; display: none; z-index: 20; max-width: 80vw; }
+</style>
+</head>
+<body>
+<aside>
+  <div class="brand">task-orchestrator</div>
+  <div class="side-h">Проекты</div>
+  <div id="projects"></div>
+  <button class="link" onclick="addProject()">+ Добавить проект</button>
+  <div class="side-h">Настройки</div>
+  <button class="link" onclick="editGlobalMemory()">Общая память</button>
+</aside>
+
+<main>
+  <header>
+    <h1 id="ptitle">Выберите проект<span class="path" id="ppath"></span></h1>
+    <button id="btnMemory" onclick="editProjectMemory()" disabled>Память проекта</button>
+    <button id="btnConfig" onclick="editConfig()" disabled>Модели</button>
+    <button id="btnNew" class="primary" onclick="newTask()" disabled>+ Тикет</button>
+  </header>
+  <div class="board" id="board"><div class="empty">Добавьте проект слева: укажите путь к папке репозитория.</div></div>
+</main>
+
+<div class="drawer" id="drawer">
+  <div class="d-head">
+    <div class="row"><span class="id" id="dId" style="font:12px var(--mono);color:var(--muted)"></span>
+      <span id="dStatus"></span><span style="flex:1"></span><button class="link" onclick="closeDrawer()">Закрыть ✕</button></div>
+    <h2 id="dTitle"></h2>
+    <div class="actions" id="dActions"></div>
+  </div>
+  <div class="tabs" id="dTabs"></div>
+  <div class="d-body" id="dBody"></div>
+</div>
+
+<div class="modal-bg" id="modalBg"><div class="modal">
+  <h2 id="mTitle"></h2><div class="hint" id="mHint"></div>
+  <div class="body" id="mBody"></div>
+  <div class="foot"><button onclick="closeModal()">Отмена</button><button class="primary" id="mOk">Сохранить</button></div>
+</div></div>
+<div class="toast" id="toast"></div>
+
+<script>
+const S = { projects: [], project: null, tasks: [], task: null, detail: null, tab: "overview", job: null, log: null };
+const COLS = [
+  ["Бэклог", ["created", "planned"]],
+  ["В работе", ["in_progress", "checks_failed", "changes_requested"]],
+  ["На ревью", ["ready_for_review"]],
+  ["Готово", ["done"]],
+];
+const STATUS = { created: "создан", planned: "спланирован", in_progress: "в работе", checks_failed: "тесты упали",
+  ready_for_review: "ждёт ревью", changes_requested: "есть замечания", done: "готово", pending: "ожидает", failed: "ошибка" };
+
+const ACT = { options: "варианты решения", plan: "план", run: "шаг", run_all: "весь план", check: "тесты", review: "ревью" };
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const badge = (st) => `<span class="badge b-${esc(st)}">${esc(STATUS[st] || st)}</span>`;
+const usd = (x) => "$" + Number(x || 0).toFixed(x >= 1 ? 2 : 4);
+
+async function api(path, method = "GET", body) {
+  const opt = { method, headers: { "X-Orchestrator": "1" } };
+  if (body !== undefined) { opt.body = JSON.stringify(body); opt.headers["Content-Type"] = "application/json"; }
+  const r = await fetch("/api/" + path, opt);
+  const data = await r.json().catch(() => ({ error: "Некорректный ответ сервера" }));
+  if (!r.ok) throw new Error(data.error || r.statusText);
+  return data;
+}
+function toast(msg) { const t = $("toast"); t.textContent = msg; t.style.display = "block"; clearTimeout(t._h); t._h = setTimeout(() => t.style.display = "none", 4000); }
+async function safe(fn) { try { await fn(); } catch (e) { toast(e.message); } }
+
+/* ---------- markdown (минимальный, с экранированием) ---------- */
+function md(src) {
+  const out = []; let list = null, code = null;
+  const inline = (s) => esc(s).replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>");
+  const closeList = () => { if (list) { out.push(`</${list}>`); list = null; } };
+  for (const line of String(src || "").split("\n")) {
+    if (code !== null) { if (line.startsWith("```")) { out.push(`<pre><code>${esc(code)}</code></pre>`); code = null; } else code += line + "\n"; continue; }
+    if (line.startsWith("```")) { closeList(); code = ""; continue; }
+    let m;
+    if ((m = line.match(/^(#{1,6})\s+(.*)/))) { closeList(); const n = Math.min(m[1].length + 1, 3); out.push(`<h${n}>${inline(m[2])}</h${n}>`); }
+    else if ((m = line.match(/^\s*[-*]\s+(.*)/))) { if (list !== "ul") { closeList(); out.push("<ul>"); list = "ul"; } out.push(`<li>${inline(m[1])}</li>`); }
+    else if ((m = line.match(/^\s*\d+[.)]\s+(.*)/))) { if (list !== "ol") { closeList(); out.push("<ol>"); list = "ol"; } out.push(`<li>${inline(m[1])}</li>`); }
+    else if (!line.trim()) closeList();
+    else { closeList(); out.push(`<p>${inline(line)}</p>`); }
+  }
+  if (code !== null) out.push(`<pre><code>${esc(code)}</code></pre>`);
+  closeList();
+  return `<div class="md">${out.join("")}</div>`;
+}
+
+/* ---------- projects ---------- */
+async function loadProjects() {
+  S.projects = await api("projects");
+  $("projects").innerHTML = S.projects.map(p =>
+    `<div class="proj ${S.project?.id === p.id ? "active" : ""}" onclick="selectProject('${esc(p.id)}')" title="${esc(p.path)}">
+       <span>${esc(p.name)}</span><small>${p.tasks}</small></div>`).join("") || `<div class="hint" style="padding:4px 8px">пока нет</div>`;
+  if (!S.project && S.projects.length) selectProject(localStorage.lastProject && S.projects.find(p => p.id === localStorage.lastProject) ? localStorage.lastProject : S.projects[0].id);
+}
+async function selectProject(id) {
+  S.project = S.projects.find(p => p.id === id); localStorage.lastProject = id;
+  $("ptitle").innerHTML = `${esc(S.project.name)}<span class="path">${esc(S.project.path)}</span>`;
+  for (const b of ["btnMemory", "btnConfig", "btnNew"]) $(b).disabled = false;
+  closeDrawer(); await loadProjects(); await loadBoard();
+}
+function addProject() {
+  modal("Добавить проект", "Абсолютный путь к папке репозитория на этом Маке. Будет создана папка .ai-tasks/ с настройками.",
+    `<label>Путь</label><input id="fPath" placeholder="/Users/you/code/my-project">
+     <label>Название (необязательно)</label><input id="fName">`,
+    async () => { const p = await api("projects", "POST", { path: $("fPath").value, name: $("fName").value }); S.project = null; localStorage.lastProject = p.id; await loadProjects(); await selectProject(p.id); });
+}
+
+/* ---------- board ---------- */
+async function loadBoard() {
+  if (!S.project) return;
+  S.tasks = await api(`projects/${S.project.id}/tasks`);
+  if (!S.tasks.length) { $("board").innerHTML = `<div class="empty" style="grid-column:1/-1">Тикетов нет. Нажмите «+ Тикет».</div>`; return; }
+  $("board").innerHTML = COLS.map(([name, sts]) => {
+    const items = S.tasks.filter(t => sts.includes(t.status)).sort((a, b) => (b.updated_at || "").localeCompare(a.updated_at || ""));
+    return `<div><div class="col-h">${name}<small>${items.length}</small></div>${items.map(card).join("")}</div>`;
+  }).join("");
+}
+function card(t) {
+  const pct = t.steps_total ? Math.round(100 * t.steps_done / t.steps_total) : 0;
+  const running = S.job && S.job.running && S.job.task_id === t.task_id;
+  return `<div class="card ${running ? "running" : ""}" onclick="openTask('${esc(t.task_id)}')">
+    <div class="id">${esc(t.task_id)}</div><div class="t">${esc(t.title)}</div>
+    <div class="meta">${badge(t.status)}${t.steps_total ? `<span class="bar"><i style="width:${pct}%"></i></span>${t.steps_done}/${t.steps_total}` : "<span style='flex:1'></span>"}
+    <span title="${t.tokens} токенов">${usd(t.cost_usd)}</span>${running ? ' <span class="spin"></span>' : ""}</div></div>`;
+}
+function newTask() {
+  modal("Новый тикет", "Опишите задачу как для коллеги: что нужно, зачем, критерии готовности.",
+    `<label>Название</label><input id="fTitle" placeholder="Валидация email при регистрации">
+     <label>Описание</label><textarea id="fSpec" rows="10"></textarea>
+     <label><input type="checkbox" id="fPlan" checked style="width:auto"> Сразу построить план (Claude)</label>`,
+    async () => { const r = await api(`projects/${S.project.id}/tasks`, "POST", { title: $("fTitle").value, spec: $("fSpec").value, plan: $("fPlan").checked });
+      if (r.job) S.job = r.job; await loadBoard(); openTask(r.task_id, r.job ? "output" : "overview"); });
+}
+
+/* ---------- drawer ---------- */
+async function openTask(id, tab) {
+  S.task = id; S.tab = tab || "overview"; S.log = null;
+  $("drawer").classList.add("open"); await loadDetail();
+}
+function closeDrawer() { $("drawer").classList.remove("open"); S.task = null; S.detail = null; }
+async function loadDetail() {
+  if (!S.task) return;
+  S.detail = await api(`projects/${S.project.id}/tasks/${S.task}`);
+  if (S.detail.running_job) { S.job = S.detail.running_job; pollJob(); }
+  renderDrawer();
+}
+function renderDrawer() {
+  const d = S.detail, st = d.state, busy = !!(S.job && S.job.running && S.job.task_id === S.task);
+  $("dId").textContent = st.task_id; $("dStatus").innerHTML = badge(st.status); $("dTitle").textContent = d.summary.title;
+  const hasSteps = st.steps.length > 0, todo = st.steps.some(s => ["pending", "failed"].includes(s.status));
+  const A = [
+    ["options", "Варианты решения", false, "Claude предложит 2–3 подхода с плюсами и минусами"],
+    ["plan", hasSteps ? "Перепланировать" : "Построить план", false, "Claude разобьёт задачу на шаги"],
+    ["run", "Следующий шаг", !todo, "Дешёвая модель выполнит один шаг и запишет файлы"],
+    ["run_all", "Выполнить весь план", !todo, "Все оставшиеся шаги подряд, затем тесты"],
+    ["check", "Тесты", false, "Запустить команды проверки из настроек"],
+    ["review", "Ревью", false, "Claude проверит git diff"],
+  ];
+  $("dActions").innerHTML = A.map(([a, label, dis, tip]) =>
+    `<button title="${tip}" ${dis || busy ? "disabled" : ""} ${a === "run_all" ? 'class="primary"' : ""} onclick="act('${a}')">${label}</button>`).join("")
+    + (busy ? ` <span class="hint"><span class="spin"></span> выполняется: ${ACT[S.job.action]}</span>` : "");
+  const tabs = [["overview", "Обзор"], ["options", "Варианты"], ["plan", "План"], ["review", "Ревью"], ["history", "История"], ["output", "Вывод"]];
+  $("dTabs").innerHTML = tabs.map(([k, l]) => `<button class="${S.tab === k ? "on" : ""}" onclick="S.tab='${k}';S.log=null;renderDrawer()">${l}</button>`).join("");
+  $("dBody").innerHTML = ({ overview, options: tabOptions, plan: () => md(d.plan), review: () => d.review ? md(d.review) : `<div class="hint">Ревью ещё не было.</div>`,
+                            history, output })[S.tab]();
+  if (S.tab === "output") { const o = $("jobOut"); if (o) o.scrollTop = o.scrollHeight; }
+}
+function overview() {
+  const d = S.detail, st = d.state;
+  const steps = st.steps.length ? `<table><tr><th>#</th><th>Шаг</th><th>Статус</th><th>Попыток</th><th></th></tr>${st.steps.map(s =>
+      `<tr><td>${s.id}</td><td>${esc(s.title)}${s.files?.length ? `<div class="hint">${esc(s.files.join(", "))}</div>` : ""}</td><td>${badge(s.status)}</td><td class="num">${s.attempts || 0}</td>
+       <td><button class="link" onclick="act('run',{step:${s.id}})">запустить</button></td></tr>`).join("")}</table>`
+    : `<div class="hint">Шагов пока нет. Постройте план или выполните разовую задачу ниже.</div>`;
+  const u = st.usage || {};
+  const usage = `<table><tr><th>Роль</th><th class="num">Вход</th><th class="num">Выход</th><th class="num">Стоимость</th></tr>${Object.entries(u).map(([r, x]) =>
+      `<tr><td>${r}</td><td class="num">${x.prompt_tokens}</td><td class="num">${x.completion_tokens}</td><td class="num">${usd(x.estimated_cost_usd)}</td></tr>`).join("")}
+      <tr><th>Итого</th><td></td><td class="num">${d.summary.tokens}</td><td class="num"><b>${usd(d.summary.cost_usd)}</b></td></tr></table>`;
+  const lastCheck = st.checks.at(-1), lastRev = st.reviews.at(-1);
+  return `<div class="sec"><h3>Задача</h3>${md(d.spec)}</div>
+    <div class="sec"><h3>Шаги</h3>${steps}</div>
+    <div class="sec"><h3>Разовая задача для дешёвой модели</h3>
+      <div style="display:flex;gap:6px"><input id="fDesc" placeholder="Например: переименовать функцию X в Y во всех файлах"><button onclick="act('run',{desc:$('fDesc').value})">Выполнить</button></div></div>
+    <div class="sec"><h3>Последние результаты</h3>
+      <div>Тесты: ${lastCheck ? `${lastCheck.passed ? badge("done").replace("готово", "пройдены") : badge("failed").replace("ошибка", "упали")} <span class="hint">${esc(lastCheck.timestamp)}</span>` : '<span class="hint">не запускались</span>'}</div>
+      <div>Ревью: ${lastRev ? `${badge(lastRev.verdict === "approved" ? "done" : "changes_requested")} <span class="hint">${esc(lastRev.timestamp)}</span>` : '<span class="hint">не было</span>'}</div></div>
+    <div class="sec"><h3>Расходы</h3>${usage}</div>`;
+}
+function tabOptions() {
+  const d = S.detail;
+  if (!d.options) return `<div class="hint">Нажмите «Варианты решения»: Claude предложит несколько подходов. Затем выберите один и постройте план.</div>`;
+  return `${md(d.options)}<div class="sec"><h3>Выбор</h3><textarea id="fNote" rows="3" placeholder="Например: Вариант 2, но без миграции БД"></textarea>
+    <div style="margin-top:6px"><button class="primary" onclick="act('plan',{note:$('fNote').value})">Построить план по выбору</button></div></div>`;
+}
+function history() {
+  if (S.log) return `<button class="link" onclick="S.log=null;renderDrawer()">← все записи</button><pre class="out">${esc(S.log.text)}</pre>`;
+  const logs = S.detail.logs.slice().reverse();
+  const names = { plan: "план", options: "варианты", step: "шаг (executor)", check: "тесты", review: "ревью" };
+  return logs.length ? `<div class="hint" style="margin-bottom:8px">Полные запросы и ответы моделей, логи тестов.</div><div class="logs">${logs.map(n =>
+    `<button class="link" onclick="openLog('${esc(n)}')">${esc(n)} <span class="hint">— ${names[n.split("_")[0]] || ""}</span></button>`).join("")}</div>` : `<div class="hint">История пуста.</div>`;
+}
+function output() {
+  const j = S.job && S.job.task_id === S.task ? S.job : null;
+  if (!j) return `<div class="hint">Здесь показывается вывод последнего действия.</div>`;
+  return `<div class="hint" style="margin-bottom:6px">${ACT[j.action] || esc(j.action)} — ${j.running ? '<span class="spin"></span> выполняется…' : (j.exit_code === 0 ? "готово" : "завершилось с ошибкой (код " + j.exit_code + ")")}</div>
+    <pre class="out" id="jobOut">${esc(j.output || "…")}</pre>`;
+}
+async function openLog(name) { await safe(async () => { S.log = await api(`projects/${S.project.id}/tasks/${S.task}/log?name=${encodeURIComponent(name)}`); renderDrawer(); }); }
+
+async function act(action, params = {}) {
+  await safe(async () => {
+    if (action === "run" && "desc" in params && !params.desc.trim()) throw new Error("Опишите разовую задачу.");
+    S.job = await api(`projects/${S.project.id}/tasks/${S.task}/actions`, "POST", { action, ...params });
+    S.tab = "output"; renderDrawer(); loadBoard(); pollJob();
+  });
+}
+let pollTimer = null;
+function pollJob() {
+  clearTimeout(pollTimer);
+  pollTimer = setTimeout(async () => {
+    if (!S.job) return;
+    try { S.job = await api(`jobs/${S.job.id}`); } catch (e) { return; }
+    if (S.task === S.job.task_id && S.detail) { if (S.job.running) renderDrawer(); }
+    if (S.job.running) pollJob();
+    else { await loadBoard(); await loadProjects(); if (S.task === S.job.task_id) await loadDetail();
+           toast(S.job.exit_code === 0 ? `Готово: ${ACT[S.job.action]}` : `Ошибка: ${ACT[S.job.action]} (см. «Вывод»)`); }
+  }, 1000);
+}
+
+/* ---------- modals: память, конфиг ---------- */
+let modalOk = null;
+function modal(title, hint, body, onOk, okLabel = "Сохранить") {
+  $("mTitle").textContent = title; $("mHint").textContent = hint; $("mBody").innerHTML = body; $("mOk").textContent = okLabel;
+  modalOk = onOk; $("modalBg").classList.add("open"); const f = $("mBody").querySelector("input,textarea"); if (f) f.focus();
+}
+function closeModal() { $("modalBg").classList.remove("open"); }
+$("mOk").onclick = () => safe(async () => { await modalOk(); closeModal(); });
+function textModal(title, hint, getPath, putPath) {
+  safe(async () => { const r = await api(getPath);
+    modal(title, hint, `<textarea id="fText" rows="22">${esc(r.text)}</textarea>`, async () => { await api(putPath, "PUT", { text: $("fText").value }); toast("Сохранено"); }); });
+}
+const editGlobalMemory = () => textModal("Общая память", "Добавляется в запросы ко всем моделям по всем проектам.", "memory", "memory");
+const editProjectMemory = () => textModal("Память проекта", "Что за проект, стек, договорённости, принятые решения. Добавляется в каждый запрос по этому проекту.", `projects/${S.project.id}/memory`, `projects/${S.project.id}/memory`);
+const editConfig = () => textModal("Модели и проверки", "config.json проекта: какие модели в каких ролях, цены, команды тестов. Ключи API здесь не хранятся — только имена переменных окружения.", `projects/${S.project.id}/config`, `projects/${S.project.id}/config`);
+
+document.addEventListener("keydown", e => { if (e.key === "Escape") { if ($("modalBg").classList.contains("open")) closeModal(); else closeDrawer(); } });
+safe(loadProjects);
+setInterval(() => { if (!document.hidden && !(S.job && S.job.running)) safe(loadBoard); }, 8000);
+</script>
+</body>
+</html>

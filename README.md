@@ -1,26 +1,54 @@
 # task-orchestrator
 
-Локальный CLI-оркестратор: **planner** (Claude) → **executor** (локальная модель через Ollama / LM Studio / vLLM) → **check** (тесты/линтеры) → **reviewer** (Claude). Только стандартная библиотека Python 3.11+.
+Локальная программа для Мака: доска тикетов по всем вашим проектам. Claude планирует и проверяет, дешёвая модель (локальная через Ollama или дешёвая облачная) пишет код, тесты запускаются автоматически. Вся история хранится файлами рядом с кодом.
 
-## Быстрый старт
+Только Python 3.11+ и стандартная библиотека: ничего устанавливать через pip не нужно.
+
+## Установка на Мак
 
 ```bash
-cd /path/to/your/repo
-python /path/to/task-orchestrator/orchestrator.py init
-export ANTHROPIC_API_KEY=...        # для planner/reviewer
-python orchestrator.py new --task TASK-001 --spec "Добавить валидацию email"
-python orchestrator.py run --task TASK-001 --apply
-python orchestrator.py check --task TASK-001
-python orchestrator.py review --task TASK-001
-python orchestrator.py status
+git clone <ваш-репозиторий> ~/tools/task-orchestrator   # или распакуйте архив
+brew install ollama && ollama pull qwen2.5-coder:14b       # дешёвый исполнитель (по желанию)
+export ANTHROPIC_API_KEY=sk-ant-...                         # для Claude; добавьте в ~/.zshrc
+python3 ~/tools/task-orchestrator/web.py                    # откроется http://127.0.0.1:8765
 ```
 
-Полностью офлайн: `new --no-plan` → `run --desc "..." --apply` → `check` → `status`.
+Удобно завести алиас в `~/.zshrc`: `alias tasks="python3 ~/tools/task-orchestrator/web.py"`.
 
-Тесты: `python -m unittest discover -s tests`
+## Как работать
 
-## Заметки
-- Для Claude по умолчанию `temperature: null`: у текущих моделей Claude параметры сэмплирования отклоняются API (400).
-- Текст из ответа Anthropic берется из всех блоков `type: "text"`, а не слепо из `content[0]` (первым может идти блок thinking).
-- Запросы на `localhost`/`127.0.0.1` идут в обход `HTTP(S)_PROXY`.
-- Если позже понадобится LiteLLM — поднимите LiteLLM Proxy и укажите его URL как `base_url` с `provider: openai_compatible`; код менять не нужно.
+1. **Добавить проект**: слева укажите путь к папке репозитория. В ней появится `.ai-tasks/` с настройками и памятью проекта.
+2. **Память проекта**: заполните кратко (что за проект, стек, договорённости). Она уходит в каждый запрос. **Общая память** уходит в запросы по всем проектам.
+3. **+ Тикет**: опишите задачу. Claude сразу построит план из маленьких шагов.
+4. В карточке тикета:
+   - **Варианты решения**: Claude предложит 2–3 подхода, вы выбираете, и по выбору строится план;
+   - **Выполнить весь план**: дешёвая модель пройдёт шаги, запишет файлы, затем запустятся тесты;
+   - **Ревью**: Claude проверит `git diff`. Если есть замечания, снова «Выполнить», модель получит замечания;
+   - **История**: все запросы и ответы моделей, логи тестов. **Обзор**: шаги и расходы по ролям.
+5. **Модели**: в настройках проекта выбирается, какая модель в какой роли, цены и команды тестов.
+
+Колонки доски: Бэклог (создан, спланирован) → В работе (в т.ч. тесты упали, есть замечания) → На ревью → Готово.
+
+## Где что хранится
+
+- `~/.task-orchestrator/projects.json`: список проектов; `~/.task-orchestrator/memory.md`: общая память.
+- `<проект>/.ai-tasks/memory.md`, `config.json`, `<TASK_ID>/`: описание, план, варианты, ревью, `state.json`, `logs/`.
+- Добавьте `.ai-tasks/` в `.gitignore` проекта или, наоборот, коммитьте, если нужна история в git.
+
+## Командная строка
+
+Всё то же доступно без интерфейса: `orchestrator.py init | new | options | plan [--note] | run [--all] | check | review | status`. Подробнее: `python3 orchestrator.py <команда> --help`.
+
+## Модели
+
+- Claude по умолчанию: `claude-opus-5-5` ($4 / $20 за 1M токенов). `temperature: null`, потому что текущие модели Claude отклоняют параметры сэмплирования.
+- Исполнитель: `qwen2.5-coder:14b` через Ollama (бесплатно; нужен Apple Silicon с 16+ ГБ памяти). Если качество не устраивает, поставьте дешёвую облачную модель: `provider: anthropic`, `model: claude-haiku-5-5`, цены 0.10 / 0.50.
+- Подойдёт любой OpenAI-совместимый сервер: LM Studio, vLLM, LiteLLM Proxy, OpenRouter.
+
+## Безопасность
+
+- Сервер слушает только `127.0.0.1`, проверяет `Host` и защищён от CSRF.
+- Файлы `.env*`, `*.pem`, `*.key` и т.п. никогда не отправляются моделям и не перезаписываются.
+- Запись файлов возможна только внутри проекта. Ключи API берутся из переменных окружения, в файлах не хранятся.
+
+Тесты: `python3 -m unittest discover -s tests`. Обзор похожих инструментов: [ALTERNATIVES.md](ALTERNATIVES.md).

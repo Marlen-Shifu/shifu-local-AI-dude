@@ -32,6 +32,13 @@ EXECUTOR_SYSTEM = """Ты — программист, который выпол�
 - Никогда не пиши в файлы .env, ключи и сертификаты.
 - После блоков кратко (2–5 строк) опиши, что изменено и как это проверить."""
 
+OPTIONS_SYSTEM = """Ты — ведущий инженер. Тебе дают задачу и контекст проекта.
+Предложи 2–3 принципиально разных варианта решения (не мелкие вариации).
+Для каждого варианта: "## Вариант N: <название>", суть в 2–4 предложениях,
+плюсы, минусы, примерный объем работы (S/M/L), риски.
+В конце — "## Рекомендация": какой вариант выбрать и почему (2–3 предложения).
+Код не пиши."""
+
 REVIEWER_SYSTEM = """Ты — строгий, но прагматичный ревьюер кода.
 Тебе дают описание задачи, план, результаты автопроверок и git diff.
 Оцени: соответствие задаче и плану, корректность, ошибки и краевые случаи, безопасность,
@@ -56,8 +63,22 @@ def _section(title: str, body: str) -> str:
     return f"# {title}\n\n{body if body else '(пусто)'}\n"
 
 
-def build_planner_prompt(spec: str, files_context: str = "") -> str:
-    parts = [_section("Задача (spec.md)", spec)]
+def _memory(memory: str) -> list[str]:
+    return [_section("Контекст проекта и договоренности (memory)", memory)] if memory.strip() else []
+
+
+def build_options_prompt(spec: str, memory: str = "", files_context: str = "") -> str:
+    parts = _memory(memory) + [_section("Задача (spec.md)", spec)]
+    if files_context:
+        parts.append(_section("Файлы контекста", files_context))
+    parts.append("Предложи варианты решения в описанном формате.")
+    return "\n".join(parts)
+
+
+def build_planner_prompt(spec: str, files_context: str = "", memory: str = "", note: str = "") -> str:
+    parts = _memory(memory) + [_section("Задача (spec.md)", spec)]
+    if note:
+        parts.append(_section("Выбранный подход / указания пользователя", note))
     if files_context:
         parts.append(_section("Файлы контекста", files_context))
     parts.append("Составь план выполнения задачи в описанном формате.")
@@ -65,13 +86,13 @@ def build_planner_prompt(spec: str, files_context: str = "") -> str:
 
 
 def build_executor_prompt(spec: str, plan: str, step: dict, files_context: str,
-                          review: str = "", extra: str = "") -> str:
+                          review: str = "", extra: str = "", memory: str = "") -> str:
     step_text = f"Шаг #{step['id']}: {step.get('title', '')}\n\n{step.get('description', '')}".strip()
     if step.get("files"):
         step_text += "\n\nФайлы шага: " + ", ".join(step["files"])
     if extra:
         step_text += f"\n\nДополнительные указания: {extra}"
-    parts = [
+    parts = _memory(memory) + [
         _section("Задача (spec.md)", spec),
         _section("План (plan.md)", plan),
         _section("Текущий шаг", step_text),
@@ -83,8 +104,9 @@ def build_executor_prompt(spec: str, plan: str, step: dict, files_context: str,
     return "\n".join(parts)
 
 
-def build_reviewer_prompt(spec: str, plan: str, check_log: str, git_status: str, diff: str) -> str:
-    return "\n".join([
+def build_reviewer_prompt(spec: str, plan: str, check_log: str, git_status: str, diff: str,
+                          memory: str = "") -> str:
+    return "\n".join(_memory(memory) + [
         _section("Задача (spec.md)", spec),
         _section("План (plan.md)", plan),
         _section("Результаты последних автопроверок", check_log or "(проверки не запускались)"),

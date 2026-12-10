@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -70,9 +71,14 @@ class TempRepoTestCase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="orch-test-")
         self.root = Path(self.tmp).resolve()
+        self.home = Path(tempfile.mkdtemp(prefix="orch-home-")).resolve()
+        self._env = mock.patch.dict(os.environ, {"TASK_ORCH_HOME": str(self.home)})
+        self._env.start()
 
     def tearDown(self):
+        self._env.stop()
         shutil.rmtree(self.tmp, ignore_errors=True)
+        shutil.rmtree(self.home, ignore_errors=True)
 
     def cli(self, *argv) -> tuple[int, str, str]:
         out, err = io.StringIO(), io.StringIO()
@@ -690,6 +696,134 @@ class TestEndToEndLocal(TempRepoTestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+
+# ===================================================================== memory / options / run --all
+
+
+class TestMemoryAndExtras(TempRepoTestCase):
+    def setUp(self):
+        super().setUp()
+        self.cli("init")
+        self.set_config(checks=[f'"{PY}" -c "print(1)"'])
+
+    def test_memory_in_every_prompt(self):
+        storage.memory_path(self.root).write_text("Проект на Django 5", encoding="utf-8")
+        import registry
+        registry.ensure_home()
+        registry.global_memory_path().write_text("Отвечай по-русски", encoding="utf-8")
+        self.cli("new", "--task", "T1", "--spec", "s", "--no-plan")
+        with fake_complete('```json\n{"steps": [{"title": "A"}]}\n```', "Вариант 1", "ok") as m:
+            self.cli("plan", "--task", "T1", "--note", "Берем вариант 2")
+            self.cli("options", "--task", "T1")
+            self.cli("run", "--task", "T1")
+        for call in m.call_args_list:
+            self.assertIn("Проект на Django 5", call.args[1])
+            self.assertIn("Отвечай по-русски", call.args[1])
+        self.assertIn("Берем вариант 2", m.call_args_list[0].args[1])
+        self.assertIn("Вариант 1", (self.root / ".ai-tasks/T1/options.md").read_text(encoding="utf-8"))
+
+    def test_auto_task_id_and_title(self):
+        self.cli("new", "--spec", "Первая строка\nдетали", "--no-plan")
+        self.cli("new", "--spec", "x", "--title", "Своё", "--no-plan")
+        self.assertEqual(self.state("TASK-001")["title"], "Первая строка")
+        self.assertEqual(self.state("TASK-002")["title"], "Своё")
+
+    def test_run_all(self):
+        plan = '```json\n{"steps": [{"title": "A"}, {"title": "B"}]}\n```'
+        with fake_complete(plan):
+            self.cli("new", "--task", "T1", "--spec", "s")
+        with fake_complete("<<<FILE: a.py>>>\na=1\n<<<END_FILE>>>", "<<<FILE: b.py>>>\nb=1\n<<<END_FILE>>>"):
+            code, _, _ = self.cli("run", "--task", "T1", "--all")
+        self.assertEqual(code, 0)
+        st = self.state()
+        self.assertEqual([s["status"] for s in st["steps"]], ["done", "done"])
+        self.assertEqual(st["status"], "ready_for_review")  # check запущен автоматически
+
+    def test_run_all_stops_on_failure(self):
+        plan = '```json\n{"steps": [{"title": "A"}, {"title": "B"}]}\n```'
+        with fake_complete(plan):
+            self.cli("new", "--task", "T1", "--spec", "s")
+        with fake_complete("нет блоков"):
+            code, _, _ = self.cli("run", "--task", "T1", "--all")
+        self.assertEqual(code, 1)
+        self.assertEqual([s["status"] for s in self.state()["steps"]], ["failed", "pending"])
+
+
+# ===================================================================== web UI API
+
+
+class TestWebAPI(TempRepoTestCase):
+    def setUp(self):
+        super().setUp()
+        import web
+        self.web = web
+        self.server = web.make_server(0)
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        super().tearDown()
+
+    def req(self, method, path, body=None, headers=None):
+        import http.client
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        h = {"X-Orchestrator": "1", "Content-Type": "application/json"}
+        h.update(headers or {})
+        conn.request(method, "/api/" + path, json.dumps(body) if body is not None else None, h)
+        r = conn.getresponse()
+        data = json.loads(r.read() or b"null")
+        conn.close()
+        return r.status, data
+
+    def test_project_task_flow(self):
+        code, p = self.req("POST", "projects", {"path": str(self.root), "name": "Demo App"})
+        self.assertEqual(code, 200, p)
+        self.assertEqual(p["id"], "demo-app")
+        self.assertTrue(cfgmod.config_path(self.root).exists())
+        self.assertTrue(storage.memory_path(self.root).exists())
+        code, lst = self.req("GET", "projects")
+        self.assertEqual(lst[0]["tasks"], 0)
+
+        code, t = self.req("POST", "projects/demo-app/tasks", {"title": "Тикет", "spec": "Сделать X"})
+        self.assertEqual((code, t["task_id"]), (200, "TASK-001"))
+        code, tasks = self.req("GET", "projects/demo-app/tasks")
+        self.assertEqual(tasks[0]["title"], "Тикет")
+
+        self.req("PUT", "projects/demo-app/memory", {"text": "Память X"})
+        self.assertEqual(storage.memory_path(self.root).read_text(encoding="utf-8"), "Память X")
+
+        cfg = json.loads(cfgmod.config_path(self.root).read_text(encoding="utf-8"))
+        cfg["checks"] = [f'"{PY}" -c "print(42)"']
+        code, _ = self.req("PUT", "projects/demo-app/config", {"text": json.dumps(cfg)})
+        self.assertEqual(code, 200)
+        code, bad = self.req("PUT", "projects/demo-app/config", {"text": "{oops"})
+        self.assertEqual(code, 400)
+
+        code, job = self.req("POST", "projects/demo-app/tasks/TASK-001/actions", {"action": "check"})
+        self.assertEqual(code, 200, job)
+        for _ in range(100):
+            _, job = self.req("GET", f"jobs/{job['id']}")
+            if not job["running"]:
+                break
+            time.sleep(0.1)
+        self.assertEqual(job["exit_code"], 0, job["output"])
+        code, d = self.req("GET", "projects/demo-app/tasks/TASK-001")
+        self.assertEqual(d["state"]["status"], "ready_for_review")
+        self.assertIn("check_001.log", d["logs"])
+        code, log = self.req("GET", "projects/demo-app/tasks/TASK-001/log?name=check_001.log")
+        self.assertIn("42", log["text"])
+
+    def test_security_guards(self):
+        self.req("POST", "projects", {"path": str(self.root), "name": "p"})
+        self.assertEqual(self.req("POST", "projects", {"path": "/"}, {"X-Orchestrator": ""})[0], 403)
+        self.assertEqual(self.req("GET", "projects", headers={"Host": "evil.com"})[0], 403)
+        self.assertIn(self.req("GET", "projects/p/tasks/../x")[0], (400, 404))
+        self.req("POST", "projects/p/tasks", {"spec": "s"})
+        self.assertEqual(self.req("GET", "projects/p/tasks/TASK-001/log?name=../state.json")[0], 400)
+        self.assertEqual(self.req("POST", "projects/p/tasks/TASK-001/actions", {"action": "rm"})[0], 400)
 
 
 if __name__ == "__main__":

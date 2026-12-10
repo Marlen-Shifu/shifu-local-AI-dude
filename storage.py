@@ -110,6 +110,7 @@ class TaskStorage:
         self.plan_path = self.dir / "plan.md"
         self.state_path = self.dir / "state.json"
         self.review_path = self.dir / "review.md"
+        self.options_path = self.dir / "options.md"
 
     # --- lifecycle
     def exists(self) -> bool:
@@ -193,6 +194,62 @@ class TaskStorage:
     def rel(self, path: Path) -> str:
         """Путь относительно корня репозитория в POSIX-виде (для state.json)."""
         return Path(path).resolve().relative_to(self.root).as_posix()
+
+
+MEMORY_FILE_NAME = "memory.md"
+MEMORY_TEMPLATE = """# Память проекта
+
+Этот файл добавляется в каждый запрос к моделям. Пишите кратко.
+
+## О проекте
+- Что это:
+- Стек:
+
+## Договоренности
+- Стиль кода, тесты, ветки:
+
+## Принятые решения
+-
+"""
+
+
+def memory_path(root: Path) -> Path:
+    return Path(root) / AI_DIR_NAME / MEMORY_FILE_NAME
+
+
+def ensure_memory(root: Path) -> Path:
+    path = memory_path(root)
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_text(path, MEMORY_TEMPLATE)
+    return path
+
+
+def load_memory(root: Path, max_chars: int = 6000) -> str:
+    """Глобальная память пользователя (~/.task-orchestrator/memory.md) + память проекта."""
+    from registry import global_memory_path  # локальный импорт: registry зависит от storage
+
+    parts = []
+    for title, path in (("Общее (все проекты)", global_memory_path()), ("Этот проект", memory_path(root))):
+        try:
+            text = path.read_text(encoding="utf-8").strip()
+        except OSError:
+            continue
+        if text and text not in (MEMORY_TEMPLATE.strip(),):
+            parts.append(f"## {title}\n{text}")
+    joined = "\n\n".join(parts)
+    return joined[:max_chars]
+
+
+def next_task_id(root: Path, prefix: str = "TASK") -> str:
+    base = Path(root) / AI_DIR_NAME
+    nums = [0]
+    if base.is_dir():
+        for p in base.iterdir():
+            m = re.match(rf"^{prefix}-(\d+)$", p.name)
+            if m:
+                nums.append(int(m.group(1)))
+    return f"{prefix}-{max(nums) + 1:03d}"
 
 
 def list_task_ids(root: Path) -> list[str]:
