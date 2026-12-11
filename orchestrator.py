@@ -3,8 +3,15 @@
 
 from __future__ import annotations
 
-import argparse
 import sys
+
+if sys.version_info < (3, 11):  # noqa: E402
+    sys.exit("Нужен Python 3.11+ (сейчас %d.%d). macOS: brew install python@3.12" % sys.version_info[:2])
+
+import argparse
+import signal
+import sys
+import threading
 from pathlib import Path
 
 import config as cfgmod
@@ -274,8 +281,8 @@ def run_one(args, root: Path) -> int:
     info(f"Шаг #{step['id']}: {step['title']} (попытка {step['attempts']})")
     try:
         resp = call_llm("executor", cfg, prompts.EXECUTOR_SYSTEM, user)
-    except LLMError as exc:
-        write_llm_log(log_path, "executor", role_cfg, prompts.EXECUTOR_SYSTEM, user, None, str(exc))
+    except (LLMError, KeyboardInterrupt) as exc:
+        write_llm_log(log_path, "executor", role_cfg, prompts.EXECUTOR_SYSTEM, user, None, str(exc) or "прервано")
         step["status"] = "failed"
         st.save_state(state)
         raise
@@ -536,15 +543,30 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+def _on_sigterm(signum, frame):
+    raise KeyboardInterrupt
+
+
+LOCKED_COMMANDS = {"plan", "options", "run", "check", "review"}
+
+
 def main(argv: list[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):  # Windows-консоль и кириллица
         try:
             stream.reconfigure(errors="replace")
         except (AttributeError, ValueError):
             pass
+    if hasattr(signal, "SIGTERM") and threading.current_thread() is threading.main_thread():
+        signal.signal(signal.SIGTERM, _on_sigterm)  # «Стоп» в интерфейсе → корректное завершение
     args = build_parser().parse_args(argv)
     root = Path(args.root).resolve() if args.root else Path.cwd().resolve()
     try:
+        task = getattr(args, "task", None)
+        if args.command in LOCKED_COMMANDS and task:
+            st = TaskStorage(root, task)
+            st.require()
+            with storage.TaskLock(st):
+                return args.func(args, root)
         return args.func(args, root)
     except (CommandError, cfgmod.ConfigError, StorageError, LLMError, SecurityError) as exc:
         print(f"error: {exc}", file=sys.stderr)

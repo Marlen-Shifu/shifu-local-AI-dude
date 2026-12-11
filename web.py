@@ -10,7 +10,13 @@
 
 from __future__ import annotations
 
+import sys
+
+if sys.version_info < (3, 11):  # noqa: E402
+    sys.exit("Нужен Python 3.11+ (сейчас %d.%d). macOS: brew install python@3.12" % sys.version_info[:2])
+
 import argparse
+import errno
 import itertools
 import json
 import subprocess
@@ -26,6 +32,8 @@ from urllib.parse import parse_qs, urlsplit
 import config as cfgmod
 import registry
 import storage
+from concurrent.futures import ThreadPoolExecutor
+from llm_client import LLMClient, LLMError
 
 APP_DIR = Path(__file__).resolve().parent
 STATIC_DIR = APP_DIR / "static"
@@ -65,6 +73,8 @@ class Job:
         self.exit_code: int | None = None
         self.started = time.time()
         self.finished: float | None = None
+        self.proc: subprocess.Popen | None = None
+        self.cancelled = False
         self._lock = threading.Lock()
 
     def append(self, text: str) -> None:
@@ -77,6 +87,7 @@ class Job:
                 "id": self.id, "project_id": self.project_id, "task_id": self.task_id,
                 "action": self.action, "output": self.output[-20000:], "exit_code": self.exit_code,
                 "running": self.exit_code is None, "started": self.started, "finished": self.finished,
+                "cancelled": self.cancelled,
             }
 
 
@@ -111,6 +122,7 @@ class JobManager:
                 job.argv, cwd=job.argv[4], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 text=True, encoding="utf-8", errors="replace", bufsize=1,
             ) as proc:
+                job.proc = proc
                 for line in proc.stdout:
                     job.append(line)
                 code = proc.wait()
@@ -121,6 +133,14 @@ class JobManager:
             job.append(f"Не удалось запустить: {exc}\n")
             job.exit_code = 1
         job.finished = time.time()
+
+    def cancel(self, job_id: int) -> Job:
+        job = self.get(job_id)
+        if job.exit_code is None and job.proc is not None:
+            job.cancelled = True
+            job.append("\n[остановлено пользователем]\n")
+            job.proc.terminate()
+        return job
 
     def get(self, job_id: int) -> Job:
         with self.lock:
@@ -147,15 +167,18 @@ def task_summary(state: dict) -> dict:
         "cost_usd": round(sum(float(u.get("estimated_cost_usd", 0)) for u in usage.values()), 4),
         "tokens": sum(int(u.get("prompt_tokens", 0)) + int(u.get("completion_tokens", 0)) for u in usage.values()),
         "updated_at": state.get("updated_at"),
+        "archived": bool(state.get("archived")),
     }
 
 
-def list_tasks(project: dict) -> list[dict]:
+def list_tasks(project: dict, archived: bool = False) -> list[dict]:
     root = Path(project["path"])
     out = []
     for tid in storage.list_task_ids(root):
         try:
-            out.append(task_summary(storage.TaskStorage(root, tid).load_state()))
+            summary = task_summary(storage.TaskStorage(root, tid).load_state())
+            if summary["archived"] == archived:
+                out.append(summary)
         except storage.StorageError:
             continue
     return out
@@ -178,6 +201,69 @@ def task_detail(project: dict, task_id: str) -> dict:
         "logs": logs,
         "running_job": job.to_dict() if job else None,
     }
+
+
+def _editable(project: dict, task_id: str) -> storage.TaskStorage:
+    st = storage.TaskStorage(Path(project["path"]), task_id)
+    st.require()
+    if JOBS.running_for(project["id"], task_id):
+        raise ApiError("Дождитесь окончания действия по этому тикету.", HTTPStatus.CONFLICT)
+    return st
+
+
+def update_task(project: dict, task_id: str, body: dict) -> dict:
+    st = _editable(project, task_id)
+    with storage.TaskLock(st):
+        state = st.load_state()
+        if "title" in body:
+            title = str(body["title"]).strip()
+            if not title:
+                raise ApiError("Название не может быть пустым.")
+            state["title"] = title[:120]
+        if "spec" in body:
+            spec = str(body["spec"]).strip()
+            if not spec:
+                raise ApiError("Описание не может быть пустым.")
+            st.write_spec(spec)
+        if "archived" in body:
+            state["archived"] = bool(body["archived"])
+        st.save_state(state)
+    return task_summary(state)
+
+
+def update_step(project: dict, task_id: str, step_id: int, body: dict) -> dict:
+    st = _editable(project, task_id)
+    status = body.get("status")
+    if status not in ("pending", "done"):
+        raise ApiError("Шаг можно отметить только как pending (повторить) или done (выполнен вручную).")
+    with storage.TaskLock(st):
+        state = st.load_state()
+        for step in state.get("steps", []):
+            if step["id"] == step_id:
+                step["status"] = status
+                step["manual"] = True
+                st.save_state(state)
+                return step
+    raise ApiError("Шаг не найден.", HTTPStatus.NOT_FOUND)
+
+
+def check_health(project: dict) -> dict:
+    """Реальный короткий запрос к каждой роли (параллельно). Стоит доли цента."""
+    cfg = cfgmod.load_config(Path(project["path"]))
+
+    def ping(role: str) -> tuple[str, dict]:
+        rc = cfg["roles"][role]
+        try:
+            return role, {"ok": True, "detail": LLMClient(role, rc, timeout=30).ping()}
+        except LLMError as exc:
+            return role, {"ok": False, "detail": str(exc)[:400]}
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        return dict(pool.map(ping, cfgmod.ROLES))
+
+
+def key_statuses(names: list[str]) -> dict:
+    return {n: registry.secret_status(n) for n in names if n}
 
 
 def read_log(project: dict, task_id: str, name: str) -> str:
@@ -285,8 +371,22 @@ class Handler(BaseHTTPRequestHandler):
                 storage.atomic_write_text(path, str(self._body().get("text", "")))
                 return {"ok": True}
 
-        if parts and parts[0] == "jobs" and len(parts) == 2 and method == "GET":
-            return JOBS.get(int(parts[1])).to_dict()
+        if parts and parts[0] == "jobs" and len(parts) >= 2:
+            if len(parts) == 2 and method == "GET":
+                return JOBS.get(int(parts[1])).to_dict()
+            if parts[2:] == ["cancel"] and method == "POST":
+                return JOBS.cancel(int(parts[1])).to_dict()
+
+        if parts == ["presets"] and method == "GET":
+            return cfgmod.PROVIDER_PRESETS
+
+        if parts == ["keys"]:
+            if method == "GET":
+                return key_statuses([n.strip() for n in query.get("names", "").split(",")])
+            if method == "PUT":
+                body = self._body()
+                registry.set_secret(str(body.get("name", "")), str(body.get("value", "")))
+                return key_statuses([str(body.get("name"))])
 
         if parts == ["projects"]:
             if method == "GET":
@@ -299,6 +399,8 @@ class Handler(BaseHTTPRequestHandler):
             project = registry.get_project(parts[1])
             root = Path(project["path"])
             rest = parts[2:]
+            if rest == ["health"] and method == "POST":
+                return check_health(project)
             if rest == [] and method == "DELETE":
                 registry.remove_project(project["id"])
                 return {"ok": True}
@@ -322,13 +424,17 @@ class Handler(BaseHTTPRequestHandler):
                     return {"ok": True}
             if rest == ["tasks"]:
                 if method == "GET":
-                    return list_tasks(project)
+                    return list_tasks(project, archived=query.get("archived") == "1")
                 if method == "POST":
                     return self._create_task(project, self._body())
             if len(rest) >= 2 and rest[0] == "tasks":
                 task_id = storage.validate_task_id(rest[1])
                 if rest[2:] == [] and method == "GET":
                     return task_detail(project, task_id)
+                if rest[2:] == [] and method == "PUT":
+                    return update_task(project, task_id, self._body())
+                if len(rest) == 4 and rest[2] == "steps" and method == "PUT":
+                    return update_step(project, task_id, int(rest[3]), self._body())
                 if rest[2:] == ["log"] and method == "GET":
                     return {"text": read_log(project, task_id, query.get("name", ""))}
                 if rest[2:] == ["actions"] and method == "POST":
@@ -367,7 +473,16 @@ def main(argv=None) -> int:
     ap.add_argument("--no-browser", action="store_true", help="не открывать браузер")
     args = ap.parse_args(argv)
     registry.ensure_home()
-    server = make_server(args.port)
+    try:
+        server = make_server(args.port)
+    except OSError as exc:
+        if exc.errno != errno.EADDRINUSE:
+            raise
+        url = f"http://127.0.0.1:{args.port}/"
+        print(f"Порт {args.port} занят — похоже, программа уже запущена. Открываю {url}")
+        if not args.no_browser:
+            webbrowser.open(url)
+        return 0
     url = f"http://127.0.0.1:{server.server_address[1]}/"
     print(f"task-orchestrator: {url}  (Ctrl+C — остановить)")
     print(f"Данные: {registry.home()}")

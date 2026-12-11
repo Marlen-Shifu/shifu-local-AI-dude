@@ -753,7 +753,7 @@ class TestMemoryAndExtras(TempRepoTestCase):
 # ===================================================================== web UI API
 
 
-class TestWebAPI(TempRepoTestCase):
+class WebTestBase(TempRepoTestCase):
     def setUp(self):
         super().setUp()
         import web
@@ -778,6 +778,7 @@ class TestWebAPI(TempRepoTestCase):
         conn.close()
         return r.status, data
 
+class TestWebAPI(WebTestBase):
     def test_project_task_flow(self):
         code, p = self.req("POST", "projects", {"path": str(self.root), "name": "Demo App"})
         self.assertEqual(code, 200, p)
@@ -824,6 +825,120 @@ class TestWebAPI(TempRepoTestCase):
         self.req("POST", "projects/p/tasks", {"spec": "s"})
         self.assertEqual(self.req("GET", "projects/p/tasks/TASK-001/log?name=../state.json")[0], 400)
         self.assertEqual(self.req("POST", "projects/p/tasks/TASK-001/actions", {"action": "rm"})[0], 400)
+
+
+# ===================================================================== lock / secrets / presets / web extras
+
+
+class TestFinishing(TempRepoTestCase):
+    def test_lock_blocks_concurrent_and_clears_stale(self):
+        self.cli("init")
+        self.cli("new", "--task", "T1", "--spec", "s", "--no-plan")
+        st = storage.TaskStorage(self.root, "T1")
+        with storage.TaskLock(st):
+            code, _, err = self.cli("check", "--task", "T1")
+            self.assertEqual(code, 1)
+            self.assertIn("уже выполняется", err)
+        self.assertFalse((st.dir / ".lock").exists())
+        (st.dir / ".lock").write_text("99999999 old\n", encoding="utf-8")  # процесс давно умер
+        self.set_config(checks=[f'"{PY}" -c "print(1)"'])
+        code, _, _ = self.cli("check", "--task", "T1")
+        self.assertEqual(code, 0)
+        self.assertFalse((st.dir / ".lock").exists())
+
+    def test_secrets_store_and_llm_lookup(self):
+        import registry
+        registry.set_secret("MY_TEST_KEY", "sk-secret")
+        path = registry.home() / "secrets.json"
+        if os.name != "nt":
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        with mock.patch.dict(os.environ, {"MY_TEST_KEY": ""}):
+            self.assertEqual(registry.secret_status("MY_TEST_KEY"), "file")
+            client = LLMClient("executor", dict(OPENAI_CFG, api_key_env="MY_TEST_KEY"))
+            _, headers, _ = client.build_request("s", "u")
+            self.assertEqual(headers["Authorization"], "Bearer sk-secret")
+        registry.set_secret("MY_TEST_KEY", "")
+        self.assertEqual(registry.secret_status("MY_TEST_KEY"), "missing")
+        with self.assertRaises(registry.RegistryError):
+            registry.set_secret("bad name;rm", "x")
+
+    def test_presets_are_valid_roles(self):
+        for preset in cfgmod.PROVIDER_PRESETS:
+            cfg = cfgmod.default_config()
+            role = {k: v for k, v in preset.items() if k not in ("id", "label")}
+            role["max_tokens"] = 4096
+            cfg["roles"]["executor"] = role
+            cfgmod.validate_config(cfg)
+            self.assertIn(preset["provider"], cfgmod.PROVIDERS)
+
+    def test_ping(self):
+        opener = FakeOpener({"model": "qwen", "choices": [{"message": {"content": "ок"}}],
+                             "usage": {"prompt_tokens": 5, "completion_tokens": 1}})
+        with mock.patch.object(LLMClient, "_opener", return_value=opener):
+            detail = LLMClient("executor", OPENAI_CFG).ping()
+        self.assertIn("qwen", detail)
+        self.assertLessEqual(json.loads(opener.requests[0].data)["max_tokens"], 64)
+
+
+class TestWebExtras(WebTestBase):
+    def wait(self, job):
+        for _ in range(200):
+            _, job = self.req("GET", f"jobs/{job['id']}")
+            if not job["running"]:
+                return job
+            time.sleep(0.05)
+        self.fail("job did not finish")
+
+    def setUp(self):
+        super().setUp()
+        self.req("POST", "projects", {"path": str(self.root), "name": "p"})
+        self.req("POST", "projects/p/tasks", {"spec": "Первая\nвторая", "title": "Старое"})
+
+    def test_edit_archive_and_steps(self):
+        code, s = self.req("PUT", "projects/p/tasks/TASK-001", {"title": "Новое", "spec": "Новый текст"})
+        self.assertEqual((code, s["title"]), (200, "Новое"))
+        self.assertIn("Новый текст", (self.root / ".ai-tasks/TASK-001/spec.md").read_text(encoding="utf-8"))
+        self.req("PUT", "projects/p/tasks/TASK-001", {"archived": True})
+        self.assertEqual(self.req("GET", "projects/p/tasks")[1], [])
+        self.assertEqual(len(self.req("GET", "projects/p/tasks?archived=1")[1]), 1)
+
+        st = storage.TaskStorage(self.root, "TASK-001")
+        state = st.load_state()
+        state["steps"] = prompts.parse_plan_steps('```json\n{"steps":[{"title":"A"}]}\n```')
+        st.save_state(state)
+        code, step = self.req("PUT", "projects/p/tasks/TASK-001/steps/1", {"status": "done"})
+        self.assertEqual((code, step["status"]), (200, "done"))
+        self.assertEqual(self.req("PUT", "projects/p/tasks/TASK-001/steps/1", {"status": "failed"})[0], 400)
+        self.assertEqual(self.req("PUT", "projects/p/tasks/TASK-001/steps/9", {"status": "done"})[0], 404)
+
+    def test_keys_and_presets_endpoints(self):
+        self.assertTrue(any(p["id"] == "ollama" for p in self.req("GET", "presets")[1]))
+        code, st = self.req("PUT", "keys", {"name": "DEEPSEEK_API_KEY", "value": "sk-1"})
+        self.assertEqual(st, {"DEEPSEEK_API_KEY": "file"})
+        code, st = self.req("GET", "keys?names=DEEPSEEK_API_KEY,NOPE_KEY")
+        self.assertEqual(st, {"DEEPSEEK_API_KEY": "file", "NOPE_KEY": "missing"})
+        self.assertNotIn("sk-1", json.dumps(st))
+
+    def test_cancel_job(self):
+        cfg = json.loads(cfgmod.config_path(self.root).read_text(encoding="utf-8"))
+        cfg["checks"] = [f'"{PY}" -c "import time; time.sleep(30)"']
+        cfgmod.config_path(self.root).write_text(json.dumps(cfg), encoding="utf-8")
+        _, job = self.req("POST", "projects/p/tasks/TASK-001/actions", {"action": "check"})
+        time.sleep(0.5)
+        self.assertEqual(self.req("PUT", "projects/p/tasks/TASK-001", {"title": "x"})[0], 409)
+        self.req("POST", f"jobs/{job['id']}/cancel")
+        job = self.wait(job)
+        self.assertTrue(job["cancelled"])
+        self.assertNotEqual(job["exit_code"], 0)
+        time.sleep(0.2)
+        self.assertFalse((self.root / ".ai-tasks/TASK-001/.lock").exists())
+
+    def test_health(self):
+        with mock.patch.object(LLMClient, "ping", return_value="отвечает"):
+            code, res = self.req("POST", "projects/p/health")
+        self.assertEqual(code, 200)
+        self.assertEqual(set(res), {"planner", "executor", "reviewer"})
+        self.assertTrue(all(r["ok"] for r in res.values()))
 
 
 if __name__ == "__main__":

@@ -102,6 +102,57 @@ def add_project(path: str, name: str | None = None) -> dict:
     return project
 
 
+# ------------------------------------------------------------------ secrets (API keys)
+
+_ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
+
+
+def _secrets_file() -> Path:
+    return home() / "secrets.json"
+
+
+def _load_secrets() -> dict:
+    try:
+        data = json.loads(_secrets_file().read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def get_secret(name: str) -> str:
+    """Ключ из переменной окружения, иначе из ~/.task-orchestrator/secrets.json."""
+    return os.environ.get(name, "").strip() or str(_load_secrets().get(name, "")).strip()
+
+
+def secret_status(name: str) -> str:
+    """'env' | 'file' | 'missing' — значение ключа наружу не отдается никогда."""
+    if os.environ.get(name, "").strip():
+        return "env"
+    return "file" if str(_load_secrets().get(name, "")).strip() else "missing"
+
+
+def set_secret(name: str, value: str) -> None:
+    if not _ENV_NAME_RE.match(name or ""):
+        raise RegistryError(f"Некорректное имя ключа: {name!r}")
+    data = _load_secrets()
+    value = (value or "").strip()
+    if value:
+        data[name] = value
+    else:
+        data.pop(name, None)
+    home().mkdir(parents=True, exist_ok=True)
+    path = _secrets_file()
+    tmp = path.with_name(path.name + ".tmp")
+    fd = os.open(tmp, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)  # только владелец
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, indent=2)
+    os.replace(tmp, path)
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+
+
 def remove_project(project_id: str) -> None:
     """Убирает проект из списка. Файлы проекта и .ai-tasks не трогаются."""
     projects = _load()

@@ -103,9 +103,15 @@ class LLMClient:
             return None
         key = os.environ.get(env_name, "").strip()
         if not key:
+            try:
+                import registry  # ключи, сохраненные через интерфейс (~/.task-orchestrator/secrets.json)
+                key = registry.get_secret(env_name)
+            except Exception:  # noqa: BLE001
+                key = ""
+        if not key:
             raise LLMError(
-                f"Роль '{self.role}': не задана переменная окружения {env_name} "
-                f"(api_key_env в .ai-tasks/config.json)."
+                f"Роль '{self.role}': не найден ключ {env_name}. Задайте его в интерфейсе "
+                f"(«Модели» → ключ) или переменной окружения: export {env_name}=..."
             )
         return key
 
@@ -154,11 +160,37 @@ class LLMClient:
 
     # --- call
     def complete(self, system: str, user: str) -> LLMResponse:
-        url, headers, body = self.build_request(system, user)
+        data = self._post(*self.build_request(system, user))
+        if self.cfg["provider"] == "anthropic":
+            result = parse_anthropic_response(data)
+        else:
+            result = parse_openai_response(data)
+        if result.stop_reason in ("max_tokens", "length"):
+            print(
+                f"[{self.role}] предупреждение: ответ обрезан по max_tokens={self.cfg['max_tokens']}",
+                file=sys.stderr,
+            )
+        return result
+
+    def ping(self) -> str:
+        """Короткий реальный запрос для проверки подключения (без повторов). Возвращает описание."""
+        cfg = dict(self.cfg, max_tokens=min(int(self.cfg.get("max_tokens", 64)), 64))
+        probe = LLMClient(self.role, cfg, timeout=min(self.timeout, 30), sleep=self.sleep)
+        probe.max_attempts = 1
+        data = probe._post(*probe.build_request("Отвечай одним словом.", "Ответь: ок"))
+        usage = data.get("usage") or {}
+        tokens = (usage.get("prompt_tokens") or usage.get("input_tokens") or 0) + (
+            usage.get("completion_tokens") or usage.get("output_tokens") or 0)
+        return f"отвечает ({data.get('model') or cfg['model']}, {tokens} ток.)"
+
+    max_attempts = MAX_ATTEMPTS
+
+    def _post(self, url: str, headers: dict, body: dict) -> dict:
         payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
         opener = self._opener(url)
         last_error = ""
-        for attempt in range(1, MAX_ATTEMPTS + 1):
+        attempts = self.max_attempts
+        for attempt in range(1, attempts + 1):
             req = urllib.request.Request(url, data=payload, headers=headers, method="POST")
             try:
                 with opener.open(req, timeout=self.timeout) as resp:
@@ -174,15 +206,15 @@ class LLMClient:
                     reason = getattr(exc, "reason", exc)
                     raise LLMError(f"[{self.role}] не удалось подключиться к {url}: {reason}") from exc
                 last_error = f"таймаут {self.timeout}с"
-            if attempt < MAX_ATTEMPTS:
+            if attempt < attempts:
                 delay = RETRY_DELAYS[attempt - 1]
                 print(
-                    f"[{self.role}] попытка {attempt}/{MAX_ATTEMPTS} не удалась ({last_error}); повтор через {delay}с",
+                    f"[{self.role}] попытка {attempt}/{attempts} не удалась ({last_error}); повтор через {delay}с",
                     file=sys.stderr,
                 )
                 self.sleep(delay)
         else:
-            raise LLMError(f"[{self.role}] {url}: исчерпаны {MAX_ATTEMPTS} попытки, последняя ошибка: {last_error}")
+            raise LLMError(f"[{self.role}] {url}: исчерпаны попытки ({attempts}), последняя ошибка: {last_error}")
 
         try:
             data = json.loads(raw.decode("utf-8"))
@@ -190,17 +222,7 @@ class LLMClient:
             raise LLMError(f"[{self.role}] некорректный JSON в ответе {url}: {exc}") from exc
         if not isinstance(data, dict):
             raise LLMError(f"[{self.role}] ответ {url} не является JSON-объектом.")
-
-        if self.cfg["provider"] == "anthropic":
-            result = parse_anthropic_response(data)
-        else:
-            result = parse_openai_response(data)
-        if result.stop_reason in ("max_tokens", "length"):
-            print(
-                f"[{self.role}] предупреждение: ответ обрезан по max_tokens={self.cfg['max_tokens']}",
-                file=sys.stderr,
-            )
-        return result
+        return data
 
 
 def _read_error_body(exc: urllib.error.HTTPError) -> str:

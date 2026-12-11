@@ -119,6 +119,7 @@
   <div class="side-h">Проекты</div>
   <div id="projects"></div>
   <button class="link" onclick="addProject()">+ Добавить проект</button>
+  <button class="link" id="btnRemove" onclick="removeProject()" style="font-size:12px">Убрать текущий из списка</button>
   <div class="side-h">Настройки</div>
   <button class="link" onclick="editGlobalMemory()">Общая память</button>
 </aside>
@@ -126,8 +127,9 @@
 <main>
   <header>
     <h1 id="ptitle">Выберите проект<span class="path" id="ppath"></span></h1>
+    <button id="btnArchive" onclick="toggleArchive()" disabled>Архив</button>
     <button id="btnMemory" onclick="editProjectMemory()" disabled>Память проекта</button>
-    <button id="btnConfig" onclick="editConfig()" disabled>Модели</button>
+    <button id="btnConfig" onclick="editModels()" disabled>Модели и ключи</button>
     <button id="btnNew" class="primary" onclick="newTask()" disabled>+ Тикет</button>
   </header>
   <div class="board" id="board"><div class="empty">Добавьте проект слева: укажите путь к папке репозитория.</div></div>
@@ -210,7 +212,8 @@ async function loadProjects() {
 async function selectProject(id) {
   S.project = S.projects.find(p => p.id === id); localStorage.lastProject = id;
   $("ptitle").innerHTML = `${esc(S.project.name)}<span class="path">${esc(S.project.path)}</span>`;
-  for (const b of ["btnMemory", "btnConfig", "btnNew"]) $(b).disabled = false;
+  S.archived = false; $("btnArchive").textContent = "Архив";
+  for (const b of ["btnArchive", "btnMemory", "btnConfig", "btnNew"]) $(b).disabled = false;
   closeDrawer(); await loadProjects(); await loadBoard();
 }
 function addProject() {
@@ -223,7 +226,9 @@ function addProject() {
 /* ---------- board ---------- */
 async function loadBoard() {
   if (!S.project) return;
-  S.tasks = await api(`projects/${S.project.id}/tasks`);
+  S.tasks = await api(`projects/${S.project.id}/tasks${S.archived ? "?archived=1" : ""}`);
+  if (S.archived) { $("board").innerHTML = `<div style="grid-column:1/-1"><div class="col-h">Архив<small>${S.tasks.length}</small></div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:8px">${S.tasks.map(card).join("") || '<div class="hint">Архив пуст.</div>'}</div></div>`; return; }
   if (!S.tasks.length) { $("board").innerHTML = `<div class="empty" style="grid-column:1/-1">Тикетов нет. Нажмите «+ Тикет».</div>`; return; }
   $("board").innerHTML = COLS.map(([name, sts]) => {
     const items = S.tasks.filter(t => sts.includes(t.status)).sort((a, b) => (b.updated_at || "").localeCompare(a.updated_at || ""));
@@ -237,6 +242,12 @@ function card(t) {
     <div class="id">${esc(t.task_id)}</div><div class="t">${esc(t.title)}</div>
     <div class="meta">${badge(t.status)}${t.steps_total ? `<span class="bar"><i style="width:${pct}%"></i></span>${t.steps_done}/${t.steps_total}` : "<span style='flex:1'></span>"}
     <span title="${t.tokens} токенов">${usd(t.cost_usd)}</span>${running ? ' <span class="spin"></span>' : ""}</div></div>`;
+}
+function toggleArchive() { S.archived = !S.archived; $("btnArchive").textContent = S.archived ? "← Доска" : "Архив"; closeDrawer(); safe(loadBoard); }
+function removeProject() {
+  if (!confirm(`Убрать «${S.project.name}» из списка? Файлы проекта и история (.ai-tasks) останутся на диске.`)) return;
+  safe(async () => { await api(`projects/${S.project.id}`, "DELETE"); S.project = null; localStorage.removeItem("lastProject");
+    $("ptitle").innerHTML = "Выберите проект"; $("board").innerHTML = ""; for (const b of ["btnArchive", "btnMemory", "btnConfig", "btnNew"]) $(b).disabled = true; await loadProjects(); });
 }
 function newTask() {
   modal("Новый тикет", "Опишите задачу как для коллеги: что нужно, зачем, критерии готовности.",
@@ -273,7 +284,9 @@ function renderDrawer() {
   ];
   $("dActions").innerHTML = A.map(([a, label, dis, tip]) =>
     `<button title="${tip}" ${dis || busy ? "disabled" : ""} ${a === "run_all" ? 'class="primary"' : ""} onclick="act('${a}')">${label}</button>`).join("")
-    + (busy ? ` <span class="hint"><span class="spin"></span> выполняется: ${ACT[S.job.action]}</span>` : "");
+    + (busy ? ` <button onclick="stopJob()">■ Стоп</button> <span class="hint"><span class="spin"></span> выполняется: ${ACT[S.job.action]}</span>` : "")
+    + `<span style="flex:1"></span><button class="link" ${busy ? "disabled" : ""} onclick="editTask()">Изменить</button>
+       <button class="link" ${busy ? "disabled" : ""} onclick="archiveTask(${!st.archived})">${st.archived ? "Вернуть из архива" : "В архив"}</button>`;
   const tabs = [["overview", "Обзор"], ["options", "Варианты"], ["plan", "План"], ["review", "Ревью"], ["history", "История"], ["output", "Вывод"]];
   $("dTabs").innerHTML = tabs.map(([k, l]) => `<button class="${S.tab === k ? "on" : ""}" onclick="S.tab='${k}';S.log=null;renderDrawer()">${l}</button>`).join("");
   $("dBody").innerHTML = ({ overview, options: tabOptions, plan: () => md(d.plan), review: () => d.review ? md(d.review) : `<div class="hint">Ревью ещё не было.</div>`,
@@ -284,7 +297,8 @@ function overview() {
   const d = S.detail, st = d.state;
   const steps = st.steps.length ? `<table><tr><th>#</th><th>Шаг</th><th>Статус</th><th>Попыток</th><th></th></tr>${st.steps.map(s =>
       `<tr><td>${s.id}</td><td>${esc(s.title)}${s.files?.length ? `<div class="hint">${esc(s.files.join(", "))}</div>` : ""}</td><td>${badge(s.status)}</td><td class="num">${s.attempts || 0}</td>
-       <td><button class="link" onclick="act('run',{step:${s.id}})">запустить</button></td></tr>`).join("")}</table>`
+       <td style="white-space:nowrap"><button class="link" onclick="act('run',{step:${s.id}})">запустить</button><br>
+         ${s.status === "done" ? `<button class="link" onclick="setStep(${s.id},'pending')">повторить</button>` : `<button class="link" onclick="setStep(${s.id},'done')">сделал сам</button>`}</td></tr>`).join("")}</table>`
     : `<div class="hint">Шагов пока нет. Постройте план или выполните разовую задачу ниже.</div>`;
   const u = st.usage || {};
   const usage = `<table><tr><th>Роль</th><th class="num">Вход</th><th class="num">Выход</th><th class="num">Стоимость</th></tr>${Object.entries(u).map(([r, x]) =>
@@ -316,9 +330,21 @@ function history() {
 function output() {
   const j = S.job && S.job.task_id === S.task ? S.job : null;
   if (!j) return `<div class="hint">Здесь показывается вывод последнего действия.</div>`;
-  return `<div class="hint" style="margin-bottom:6px">${ACT[j.action] || esc(j.action)} — ${j.running ? '<span class="spin"></span> выполняется…' : (j.exit_code === 0 ? "готово" : "завершилось с ошибкой (код " + j.exit_code + ")")}</div>
+  return `<div class="hint" style="margin-bottom:6px">${ACT[j.action] || esc(j.action)} — ${j.running ? '<span class="spin"></span> выполняется…' : (j.cancelled ? "остановлено" : j.exit_code === 0 ? "готово" : "завершилось с ошибкой (код " + j.exit_code + ")")}</div>
     <pre class="out" id="jobOut">${esc(j.output || "…")}</pre>`;
 }
+function editTask() {
+  const d = S.detail;
+  modal("Изменить тикет", "Новое описание будет учтено при следующем планировании и выполнении шагов.",
+    `<label>Название</label><input id="fTitle" value="${esc(d.summary.title)}"><label>Описание</label><textarea id="fSpec" rows="12">${esc(d.spec)}</textarea>`,
+    async () => { await api(`projects/${S.project.id}/tasks/${S.task}`, "PUT", { title: $("fTitle").value, spec: $("fSpec").value }); await loadDetail(); await loadBoard(); });
+}
+async function archiveTask(flag) {
+  await safe(async () => { await api(`projects/${S.project.id}/tasks/${S.task}`, "PUT", { archived: flag });
+    toast(flag ? "Тикет в архиве" : "Тикет возвращён на доску"); closeDrawer(); await loadBoard(); });
+}
+async function setStep(id, status) { await safe(async () => { await api(`projects/${S.project.id}/tasks/${S.task}/steps/${id}`, "PUT", { status }); await loadDetail(); await loadBoard(); }); }
+async function stopJob() { await safe(async () => { S.job = await api(`jobs/${S.job.id}/cancel`, "POST"); renderDrawer(); }); }
 async function openLog(name) { await safe(async () => { S.log = await api(`projects/${S.project.id}/tasks/${S.task}/log?name=${encodeURIComponent(name)}`); renderDrawer(); }); }
 
 async function act(action, params = {}) {
@@ -355,6 +381,73 @@ function textModal(title, hint, getPath, putPath) {
 }
 const editGlobalMemory = () => textModal("Общая память", "Добавляется в запросы ко всем моделям по всем проектам.", "memory", "memory");
 const editProjectMemory = () => textModal("Память проекта", "Что за проект, стек, договорённости, принятые решения. Добавляется в каждый запрос по этому проекту.", `projects/${S.project.id}/memory`, `projects/${S.project.id}/memory`);
+const ROLE_INFO = { planner: ["Планировщик", "думает: план и варианты решения — нужна сильная модель"],
+  executor: ["Исполнитель", "пишет код по шагам — подойдёт дешёвая или локальная"], reviewer: ["Ревьюер", "проверяет изменения — нужна сильная модель"] };
+async function editModels() {
+  await safe(async () => {
+    const [cfgText, presets] = await Promise.all([api(`projects/${S.project.id}/config`), api("presets")]);
+    const cfg = JSON.parse(cfgText.text); S.presets = presets; S.cfgDraft = cfg;
+    const roleForm = (role) => { const r = cfg.roles[role];
+      return `<div class="sec" style="border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin-top:10px">
+        <div style="display:flex;justify-content:space-between;align-items:baseline"><b>${ROLE_INFO[role][0]}</b><span class="hint">${ROLE_INFO[role][1]}</span></div>
+        <label>Готовая настройка</label><select onchange="applyPreset('${role}', this.value)"><option value="">— выбрать провайдера —</option>
+          ${presets.map(p => `<option value="${esc(p.id)}">${esc(p.label)}</option>`).join("")}</select>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:0 10px">
+          <div><label>Модель</label><input data-r="${role}" data-k="model" value="${esc(r.model)}"></div>
+          <div><label>Протокол</label><select data-r="${role}" data-k="provider"><option value="openai_compatible" ${r.provider === "openai_compatible" ? "selected" : ""}>OpenAI-совместимый</option><option value="anthropic" ${r.provider === "anthropic" ? "selected" : ""}>Anthropic</option></select></div>
+          <div style="grid-column:1/-1"><label>Адрес API</label><input data-r="${role}" data-k="base_url" value="${esc(r.base_url)}"></div>
+          <div><label>Имя ключа (пусто — без ключа)</label><input data-r="${role}" data-k="api_key_env" value="${esc(r.api_key_env || "")}" oninput="refreshKeys()"></div>
+          <div><label>Ключ <span id="ks-${role}" class="hint"></span></label><input type="password" id="kv-${role}" placeholder="вставьте, чтобы сохранить/заменить" autocomplete="off"></div>
+          <div><label>Цена вход, $ за 1M</label><input data-r="${role}" data-k="input_price_per_1m" type="number" step="0.01" value="${r.input_price_per_1m ?? 0}"></div>
+          <div><label>Цена выход, $ за 1M</label><input data-r="${role}" data-k="output_price_per_1m" type="number" step="0.01" value="${r.output_price_per_1m ?? 0}"></div>
+        </div><div id="hp-${role}" class="hint" style="margin-top:6px"></div></div>`; };
+    modal("Модели и ключи", "Ключи хранятся только на этом Маке (~/.task-orchestrator/secrets.json, доступ только у вас) и в интерфейс обратно не отдаются.",
+      `${["planner", "executor", "reviewer"].map(roleForm).join("")}
+       <label>Команды проверки (по одной в строке)</label><textarea id="fChecks" rows="3">${esc((cfg.checks || []).join("\n"))}</textarea>
+       <div style="margin-top:10px;display:flex;gap:8px;align-items:center"><button onclick="healthCheck()">Сохранить и проверить подключение</button><span class="hint">реальный короткий запрос к каждой модели, стоит доли цента</span></div>
+       <details style="margin-top:10px"><summary class="hint">Редактировать config.json вручную</summary><textarea id="fRaw" rows="14" style="margin-top:6px">${esc(cfgText.text)}</textarea>
+         <button style="margin-top:6px" onclick="saveRawConfig()">Сохранить JSON</button></details>`,
+      saveModels);
+    refreshKeys();
+  });
+}
+function collectModels() {
+  const cfg = S.cfgDraft;
+  document.querySelectorAll("[data-r]").forEach(el => { const r = cfg.roles[el.dataset.r], k = el.dataset.k;
+    r[k] = el.type === "number" ? Number(el.value || 0) : el.value.trim(); });
+  for (const r of Object.values(cfg.roles)) if (r.provider === "anthropic") r.temperature = null;
+  cfg.checks = $("fChecks").value.split("\n").map(x => x.trim()).filter(Boolean);
+  return cfg;
+}
+function applyPreset(role, id) {
+  const p = S.presets.find(x => x.id === id); if (!p) return;
+  const r = S.cfgDraft.roles[role];
+  for (const k of ["provider", "base_url", "api_key_env", "model", "temperature", "input_price_per_1m", "output_price_per_1m"]) r[k] = p[k];
+  document.querySelectorAll(`[data-r="${role}"]`).forEach(el => el.value = r[el.dataset.k] ?? "");
+  refreshKeys();
+}
+async function refreshKeys() {
+  const names = {}; document.querySelectorAll('[data-k="api_key_env"]').forEach(el => names[el.dataset.r] = el.value.trim());
+  const st = await api("keys?names=" + encodeURIComponent(Object.values(names).filter(Boolean).join(","))).catch(() => ({}));
+  for (const [role, n] of Object.entries(names)) { const el = $("ks-" + role); if (!el) continue;
+    el.textContent = !n ? "— не нужен" : st[n] === "missing" ? "— не задан ✗" : st[n] === "env" ? "— задан в окружении ✓" : "— сохранён ✓"; }
+}
+async function saveModels(silent) {
+  const cfg = collectModels();
+  for (const role of Object.keys(cfg.roles)) { const v = $("kv-" + role)?.value.trim(), n = cfg.roles[role].api_key_env;
+    if (v && n) { await api("keys", "PUT", { name: n, value: v }); $("kv-" + role).value = ""; } }
+  await api(`projects/${S.project.id}/config`, "PUT", { text: JSON.stringify(cfg, null, 2) });
+  if (!silent) toast("Настройки сохранены");
+}
+async function healthCheck() {
+  await safe(async () => {
+    await saveModels(true); refreshKeys();
+    for (const r of ["planner", "executor", "reviewer"]) $("hp-" + r).innerHTML = '<span class="spin"></span> проверяю…';
+    const res = await api(`projects/${S.project.id}/health`, "POST");
+    for (const [r, x] of Object.entries(res)) $("hp-" + r).innerHTML = x.ok ? `<span style="color:var(--ok)">✓ ${esc(x.detail)}</span>` : `<span style="color:var(--bad)">✗ ${esc(x.detail)}</span>`;
+  });
+}
+async function saveRawConfig() { await safe(async () => { await api(`projects/${S.project.id}/config`, "PUT", { text: $("fRaw").value }); closeModal(); toast("config.json сохранён"); }); }
 const editConfig = () => textModal("Модели и проверки", "config.json проекта: какие модели в каких ролях, цены, команды тестов. Ключи API здесь не хранятся — только имена переменных окружения.", `projects/${S.project.id}/config`, `projects/${S.project.id}/config`);
 
 document.addEventListener("keydown", e => { if (e.key === "Escape") { if ($("modalBg").classList.contains("open")) closeModal(); else closeDrawer(); } });

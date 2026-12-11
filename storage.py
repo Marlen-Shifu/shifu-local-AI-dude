@@ -196,6 +196,63 @@ class TaskStorage:
         return Path(path).resolve().relative_to(self.root).as_posix()
 
 
+class TaskLock:
+    """Межпроцессная блокировка задачи (.ai-tasks/<ID>/.lock): CLI и веб-интерфейс
+    не могут одновременно выполнять действия над одной задачей."""
+
+    STALE_SECONDS = 6 * 3600  # для Windows, где проверить pid без риска нельзя
+
+    def __init__(self, st: "TaskStorage"):
+        self.st = st
+        self.path = st.dir / ".lock"
+        self.pid = os.getpid()
+
+    def _holder(self) -> int | None:
+        try:
+            return int(self.path.read_text(encoding="utf-8").split()[0])
+        except (OSError, ValueError, IndexError):
+            return None
+
+    def _is_stale(self) -> bool:
+        pid = self._holder()
+        if pid is None:
+            return True
+        if os.name == "nt":
+            try:
+                return (datetime.now().timestamp() - self.path.stat().st_mtime) > self.STALE_SECONDS
+            except OSError:
+                return True
+        try:
+            os.kill(pid, 0)  # сигнал 0 только проверяет, жив ли процесс
+        except ProcessLookupError:
+            return True
+        except PermissionError:
+            return False
+        return False
+
+    def __enter__(self):
+        for _ in range(2):
+            try:
+                fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            except FileExistsError:
+                if self._is_stale():
+                    self.path.unlink(missing_ok=True)
+                    continue
+                raise StorageError(
+                    f"Над задачей {self.st.task_id} уже выполняется действие (pid {self._holder()}). "
+                    f"Если это не так, удалите {self.path}"
+                )
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(f"{self.pid} {utc_now()}\n")
+            return self
+        raise StorageError(f"Не удалось захватить блокировку {self.path}")
+
+    def __exit__(self, *exc):
+        if self._holder() == self.pid:
+            self.path.unlink(missing_ok=True)
+        return False
+
+
 MEMORY_FILE_NAME = "memory.md"
 MEMORY_TEMPLATE = """# Память проекта
 

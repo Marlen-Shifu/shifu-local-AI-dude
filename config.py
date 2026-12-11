@@ -69,6 +69,40 @@ DEFAULT_CONFIG: dict = {
 }
 
 
+# Готовые настройки провайдеров для интерфейса. Названия моделей — примеры: их можно менять.
+# Цены сторонних провайдеров меняются часто — для них стоит 0, впишите актуальные со страницы цен.
+_OAI = "openai_compatible"
+PROVIDER_PRESETS = [
+    {"id": "ollama", "label": "Ollama (локально, бесплатно)", "provider": _OAI,
+     "base_url": "http://localhost:11434/v1/chat/completions", "api_key_env": "", "model": "qwen2.5-coder:14b",
+     "temperature": 0.1, "input_price_per_1m": 0.0, "output_price_per_1m": 0.0},
+    {"id": "lmstudio", "label": "LM Studio (локально, бесплатно)", "provider": _OAI,
+     "base_url": "http://localhost:1234/v1/chat/completions", "api_key_env": "", "model": "qwen2.5-coder-14b-instruct",
+     "temperature": 0.1, "input_price_per_1m": 0.0, "output_price_per_1m": 0.0},
+    {"id": "deepseek", "label": "DeepSeek API", "provider": _OAI,
+     "base_url": "https://api.deepseek.com/v1/chat/completions", "api_key_env": "DEEPSEEK_API_KEY",
+     "model": "deepseek-chat", "temperature": 0.1, "input_price_per_1m": 0.0, "output_price_per_1m": 0.0},
+    {"id": "openrouter", "label": "OpenRouter (сотни моделей)", "provider": _OAI,
+     "base_url": "https://openrouter.ai/api/v1/chat/completions", "api_key_env": "OPENROUTER_API_KEY",
+     "model": "qwen/qwen-2.5-coder-32b-instruct", "temperature": 0.1, "input_price_per_1m": 0.0, "output_price_per_1m": 0.0},
+    {"id": "groq", "label": "Groq", "provider": _OAI,
+     "base_url": "https://api.groq.com/openai/v1/chat/completions", "api_key_env": "GROQ_API_KEY",
+     "model": "llama-3.3-70b-versatile", "temperature": 0.1, "input_price_per_1m": 0.0, "output_price_per_1m": 0.0},
+    {"id": "openai", "label": "OpenAI", "provider": _OAI,
+     "base_url": "https://api.openai.com/v1/chat/completions", "api_key_env": "OPENAI_API_KEY",
+     "model": "gpt-4o-mini", "temperature": 0.1, "input_price_per_1m": 0.0, "output_price_per_1m": 0.0},
+    {"id": "claude-haiku", "label": "Claude Haiku 5.5 (дешёвый Claude)", "provider": "anthropic",
+     "base_url": "https://api.anthropic.com/v1/messages", "api_key_env": "ANTHROPIC_API_KEY",
+     "model": "claude-haiku-5-5", "temperature": None, "input_price_per_1m": 0.10, "output_price_per_1m": 0.50},
+    {"id": "claude-sonnet", "label": "Claude Sonnet 5.5", "provider": "anthropic",
+     "base_url": "https://api.anthropic.com/v1/messages", "api_key_env": "ANTHROPIC_API_KEY",
+     "model": "claude-sonnet-5-5", "temperature": None, "input_price_per_1m": 2.0, "output_price_per_1m": 10.0},
+    {"id": "claude-opus", "label": "Claude Opus 5.5 (сильный)", "provider": "anthropic",
+     "base_url": "https://api.anthropic.com/v1/messages", "api_key_env": "ANTHROPIC_API_KEY",
+     "model": "claude-opus-5-5", "temperature": None, "input_price_per_1m": 4.0, "output_price_per_1m": 20.0},
+]
+
+
 class ConfigError(Exception):
     """Ошибка конфигурации (отсутствует, повреждена или невалидна)."""
 
