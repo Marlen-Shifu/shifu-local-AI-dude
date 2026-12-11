@@ -950,5 +950,85 @@ class TestWebExtras(WebTestBase):
         self.assertTrue(all(r["ok"] for r in res.values()))
 
 
+# ===================================================================== local model (MLX) manager
+
+FAKE_MLX_SERVER = r"""
+import sys, json
+from http.server import BaseHTTPRequestHandler, HTTPServer
+port = int(sys.argv[sys.argv.index("--port") + 1])
+print("fake mlx server", sys.argv[1:], flush=True)
+class H(BaseHTTPRequestHandler):
+    def do_GET(self):
+        d = json.dumps({"data": []}).encode()
+        self.send_response(200); self.send_header("Content-Length", str(len(d))); self.end_headers(); self.wfile.write(d)
+    def log_message(self, *a): pass
+HTTPServer(("127.0.0.1", port), H).serve_forever()
+"""
+
+
+@unittest.skipIf(os.name == "nt", "менеджер MLX рассчитан на macOS")
+class TestLocalModel(WebTestBase):
+    def setUp(self):
+        super().setUp()
+        import local_model
+        self.lm = local_model
+        script = self.home / "fake_mlx.py"
+        script.write_text(FAKE_MLX_SERVER, encoding="utf-8")
+        launcher = self.home / "mlx_lm.server"
+        launcher.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n', encoding="utf-8")
+        launcher.chmod(0o755)
+        self._bin = mock.patch.dict(os.environ, {"TASK_ORCH_MLX_BIN": str(launcher)})
+        self._bin.start()
+        self._models = mock.patch.object(local_model, "MODELS_DIR", self.home / "models")
+        self._models.start()
+        import socket
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            self.free_port = sock.getsockname()[1]
+
+    def tearDown(self):
+        self.lm.SERVER.stop()
+        self._bin.stop()
+        self._models.stop()
+        super().tearDown()
+
+    def test_settings_validation(self):
+        with self.assertRaises(self.lm.LocalModelError):
+            self.lm.save_settings(model="x; rm -rf /")
+        with self.assertRaises(self.lm.LocalModelError):
+            self.lm.save_settings(port=80)
+        s = self.lm.save_settings(model="mlx-community/Test-4bit", port=self.free_port, autostart=True)
+        self.assertEqual(self.lm.get_settings(), s)
+
+    def test_start_status_stop_via_api(self):
+        code, st = self.req("POST", "local-model/start")
+        self.assertEqual(code, 400)  # модель не указана
+        code, st = self.req("PUT", "local-model", {"model": "mlx-community/Test-4bit", "port": self.free_port})
+        self.assertEqual((code, st["state"], st["installed"]), (200, "stopped", True))
+        code, st = self.req("POST", "local-model/start")
+        self.assertEqual(code, 200, st)
+        for _ in range(100):
+            _, st = self.req("GET", "local-model")
+            if st["state"] == "ready":
+                break
+            time.sleep(0.05)
+        self.assertEqual(st["state"], "ready")
+        self.assertEqual(st["running_model"], "mlx-community/Test-4bit")
+        self.assertIn("--model mlx-community/Test-4bit", st["log"])
+        self.assertTrue(st["base_url"].endswith(f":{self.free_port}/v1/chat/completions"))
+        self.assertEqual(self.req("POST", "local-model/start")[0], 400)  # уже запущен
+        code, st = self.req("POST", "local-model/stop")
+        self.assertEqual(st["state"], "stopped")
+
+    def test_not_installed(self):
+        with mock.patch.dict(os.environ, {"TASK_ORCH_MLX_BIN": ""}), \
+                mock.patch.object(self.lm, "VENV_DIR", self.home / "nope"), \
+                mock.patch.object(self.lm.shutil, "which", return_value=None):
+            self.lm.save_settings(model="m/x", port=self.free_port)
+            with self.assertRaises(self.lm.LocalModelError) as cm:
+                self.lm.SERVER.start()
+        self.assertIn("install.command", str(cm.exception))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -30,6 +30,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import config as cfgmod
+import local_model
 import registry
 import storage
 from concurrent.futures import ThreadPoolExecutor
@@ -335,7 +336,8 @@ class Handler(BaseHTTPRequestHandler):
             self._json(result)
         except ApiError as exc:
             self._json({"error": str(exc)}, exc.status)
-        except (registry.RegistryError, storage.StorageError, cfgmod.ConfigError) as exc:
+        except (registry.RegistryError, storage.StorageError, cfgmod.ConfigError,
+                local_model.LocalModelError, ValueError) as exc:
             self._json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
         except Exception as exc:  # noqa: BLE001
             self._json({"error": f"Внутренняя ошибка: {exc}"}, HTTPStatus.INTERNAL_SERVER_ERROR)
@@ -376,6 +378,18 @@ class Handler(BaseHTTPRequestHandler):
                 return JOBS.get(int(parts[1])).to_dict()
             if parts[2:] == ["cancel"] and method == "POST":
                 return JOBS.cancel(int(parts[1])).to_dict()
+
+        if parts and parts[0] == "local-model":
+            if parts == ["local-model"] and method == "GET":
+                return local_model.SERVER.status()
+            if parts == ["local-model"] and method == "PUT":
+                body = self._body()
+                local_model.save_settings(body.get("model"), body.get("port"), body.get("autostart"))
+                return local_model.SERVER.status()
+            if parts == ["local-model", "start"] and method == "POST":
+                return local_model.SERVER.start()
+            if parts == ["local-model", "stop"] and method == "POST":
+                return local_model.SERVER.stop()
 
         if parts == ["presets"] and method == "GET":
             return cfgmod.PROVIDER_PRESETS
@@ -486,6 +500,13 @@ def main(argv=None) -> int:
     url = f"http://127.0.0.1:{server.server_address[1]}/"
     print(f"task-orchestrator: {url}  (Ctrl+C — остановить)")
     print(f"Данные: {registry.home()}")
+    lm = local_model.get_settings()
+    if lm["autostart"] and lm["model"]:
+        try:
+            local_model.SERVER.start()
+            print(f"Локальная модель запускается: {lm['model']} (порт {lm['port']})")
+        except local_model.LocalModelError as exc:
+            print(f"Локальная модель не запущена: {exc}")
     if not args.no_browser:
         threading.Timer(0.5, lambda: webbrowser.open(url)).start()
     try:
@@ -494,6 +515,9 @@ def main(argv=None) -> int:
         print("\nОстановлено.")
     finally:
         server.server_close()
+        if local_model.SERVER.managed_alive():
+            print("Останавливаю локальную модель…")
+            local_model.SERVER.stop()
     return 0
 
 

@@ -122,6 +122,7 @@
   <button class="link" id="btnRemove" onclick="removeProject()" style="font-size:12px">Убрать текущий из списка</button>
   <div class="side-h">Настройки</div>
   <button class="link" onclick="editGlobalMemory()">Общая память</button>
+  <button class="link" onclick="openLocalModel()">Локальная модель <span id="lmDot" class="hint"></span></button>
 </aside>
 
 <main>
@@ -423,6 +424,7 @@ function applyPreset(role, id) {
   const p = S.presets.find(x => x.id === id); if (!p) return;
   const r = S.cfgDraft.roles[role];
   for (const k of ["provider", "base_url", "api_key_env", "model", "temperature", "input_price_per_1m", "output_price_per_1m"]) r[k] = p[k];
+  if (id === "mlx" && S.lm?.settings.model) { r.model = S.lm.settings.model; r.base_url = S.lm.base_url; }
   document.querySelectorAll(`[data-r="${role}"]`).forEach(el => el.value = r[el.dataset.k] ?? "");
   refreshKeys();
 }
@@ -449,6 +451,51 @@ async function healthCheck() {
 }
 async function saveRawConfig() { await safe(async () => { await api(`projects/${S.project.id}/config`, "PUT", { text: $("fRaw").value }); closeModal(); toast("config.json сохранён"); }); }
 const editConfig = () => textModal("Модели и проверки", "config.json проекта: какие модели в каких ролях, цены, команды тестов. Ключи API здесь не хранятся — только имена переменных окружения.", `projects/${S.project.id}/config`, `projects/${S.project.id}/config`);
+
+/* ---------- локальная модель (MLX) ---------- */
+const LM_STATE = { ready: ["● работает", "var(--ok)"], loading: ["● загружается…", "var(--warn)"], stopped: ["○ остановлена", "var(--muted)"], crashed: ["● упала — см. лог", "var(--bad)"] };
+async function refreshLocalModel() {
+  try { S.lm = await api("local-model"); } catch (e) { return; }
+  const [label, color] = LM_STATE[S.lm.state] || ["", ""];
+  $("lmDot").innerHTML = S.lm.settings.model || S.lm.state !== "stopped" ? `<span style="color:${color}">${label.split(" ")[0]}</span>` : "";
+  if ($("lmStatus")) {
+    $("lmStatus").innerHTML = `<span style="color:${color}">${label}</span>${S.lm.external ? " (сервер запущен вне программы)" : ""}${S.lm.running_model ? ` — ${esc(S.lm.running_model)}` : ""}`;
+    $("lmLog").textContent = S.lm.log || "(лог пуст)"; $("lmLog").scrollTop = $("lmLog").scrollHeight;
+    $("lmStart").disabled = S.lm.managed || !S.lm.installed; $("lmStop").disabled = !S.lm.managed;
+  }
+}
+async function openLocalModel() {
+  await refreshLocalModel(); const st = S.lm.settings;
+  modal("Локальная модель (MLX)", `Модели скачиваются в ${S.lm.models_dir}. Модель должна помещаться в память: для 32 ГБ — примерно до 17–19 ГБ.`,
+    `${S.lm.installed ? "" : `<div class="sec" style="color:var(--bad)">MLX не установлен. Дважды кликните <b>install.command</b> в папке программы, затем откройте это окно снова.</div>`}
+     <label>id модели с Hugging Face</label><input id="lmModel" value="${esc(st.model)}" placeholder="mlx-community/...-4bit">
+     <div style="display:grid;grid-template-columns:120px 1fr;gap:10px;align-items:end">
+       <div><label>Порт</label><input id="lmPort" type="number" value="${st.port}"></div>
+       <label style="margin:0 0 8px"><input type="checkbox" id="lmAuto" style="width:auto" ${st.autostart ? "checked" : ""}> запускать вместе с программой</label></div>
+     <div style="display:flex;gap:6px;margin:12px 0;align-items:center;flex-wrap:wrap">
+       <button id="lmStart" onclick="lmAction('start')">▶ Запустить</button><button id="lmStop" onclick="lmAction('stop')">■ Остановить</button>
+       <button onclick="lmUseForExecutor()" ${S.project ? "" : "disabled"}>Сделать исполнителем в проекте</button>
+       <span id="lmStatus" class="hint"></span></div>
+     <label>Лог сервера</label><pre class="out" id="lmLog" style="max-height:220px"></pre>`,
+    async () => { await lmSave(); toast("Сохранено"); });
+  refreshLocalModel();
+  clearInterval(S.lmTimer); S.lmTimer = setInterval(() => { if (!$("modalBg").classList.contains("open") || !$("lmLog")) clearInterval(S.lmTimer); else refreshLocalModel(); }, 2000);
+}
+async function lmSave() { await api("local-model", "PUT", { model: $("lmModel").value, port: Number($("lmPort").value), autostart: $("lmAuto").checked }); }
+async function lmAction(a) { await safe(async () => { if (a === "start") await lmSave(); await api("local-model/" + a, "POST"); await refreshLocalModel();
+  if (a === "start") toast("Запускаю. Первый запуск скачивает модель — следите за логом."); }); }
+async function lmUseForExecutor() {
+  await safe(async () => { await lmSave(); await refreshLocalModel();
+    if (!S.lm.settings.model) throw new Error("Сначала укажите id модели.");
+    const cfg = JSON.parse((await api(`projects/${S.project.id}/config`)).text);
+    Object.assign(cfg.roles.executor, { provider: "openai_compatible", base_url: S.lm.base_url, api_key_env: "", model: S.lm.settings.model,
+      temperature: 0.1, input_price_per_1m: 0, output_price_per_1m: 0, max_tokens: Math.max(cfg.roles.executor.max_tokens || 0, 16000) });
+    cfg.timeouts.llm_seconds = Math.max(cfg.timeouts.llm_seconds || 0, 1800);
+    await api(`projects/${S.project.id}/config`, "PUT", { text: JSON.stringify(cfg, null, 2) });
+    toast(`Исполнитель проекта «${S.project.name}» → ${S.lm.settings.model}`); });
+}
+setInterval(() => { if (!document.hidden) refreshLocalModel(); }, 10000);
+refreshLocalModel();
 
 document.addEventListener("keydown", e => { if (e.key === "Escape") { if ($("modalBg").classList.contains("open")) closeModal(); else closeDrawer(); } });
 safe(loadProjects);
