@@ -87,6 +87,9 @@ def clean_env(**extra) -> dict:
                "PYTHONHOME", "PYTHONPATH", "DYLD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH")}
     env["PATH"] = os.pathsep.join(
         p for p in env.get("PATH", "").split(os.pathsep) if not any(m in p.lower() for m in _CONDA_MARKERS))
+    # MLX ищет libmpi.dylib и находит MPICH из Anaconda: он не подходит и только мешает.
+    # Несуществующее имя библиотеки = MPI выключен (для одного Mac он и не нужен).
+    env["MLX_MPI_LIBNAME"] = "mlx-mpi-disabled.dylib"
     env.update(extra)
     return env
 
@@ -166,6 +169,33 @@ class LocalModelServer:
             self.proc = None
             return self.status()
 
+    def _note_exit(self) -> None:
+        """Один раз дописывает в лог код выхода: без него падение «молча» не понять."""
+        if self.proc is None or getattr(self.proc, "_exit_noted", False):
+            return
+        self.proc._exit_noted = True  # type: ignore[attr-defined]
+        rc = self.proc.returncode
+        if rc is not None and rc < 0:
+            import signal
+            try:
+                name = signal.Signals(-rc).name
+            except ValueError:
+                name = str(-rc)
+            hint = {
+                "SIGKILL": "система убила процесс — чаще всего не хватило памяти (модель слишком большая)",
+                "SIGSEGV": "аварийное падение внутри библиотеки",
+                "SIGBUS": "аварийное падение внутри библиотеки",
+                "SIGABRT": "аварийное завершение внутри библиотеки",
+            }.get(name, "процесс остановлен сигналом")
+            msg = f"\n[task-orchestrator] сервер завершился: сигнал {name} — {hint}\n"
+        else:
+            msg = f"\n[task-orchestrator] сервер завершился с кодом {rc}\n"
+        try:
+            with open(_log_path(), "a", encoding="utf-8") as f:
+                f.write(msg)
+        except OSError:
+            pass
+
     def status(self) -> dict:
         s = get_settings()
         port = self.port if self.managed_alive() else s["port"]
@@ -177,6 +207,7 @@ class LocalModelServer:
             state = "loading"  # скачивает или загружает модель в память
         elif self.proc is not None:
             state = "crashed"
+            self._note_exit()
         else:
             state = "stopped"
         try:

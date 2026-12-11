@@ -1028,6 +1028,21 @@ class TestLocalModel(WebTestBase):
         self.assertNotIn("CONDA_PREFIX", env)
         self.assertNotIn("DYLD_LIBRARY_PATH", env)
         self.assertEqual(env["HF_HOME"], "/x")
+        self.assertEqual(env["MLX_MPI_LIBNAME"], "mlx-mpi-disabled.dylib")  # MPICH из Anaconda не грузится
+
+    def test_crash_reason_in_log(self):
+        launcher = self.home / "crash.sh"
+        launcher.write_text("#!/bin/sh\necho starting\nkill -9 $$\n", encoding="utf-8")
+        launcher.chmod(0o755)
+        with mock.patch.dict(os.environ, {"TASK_ORCH_MLX_BIN": str(launcher)}):
+            self.lm.save_settings(model="m/x", port=self.free_port)
+            self.lm.SERVER.start()
+            self.lm.SERVER.proc.wait(timeout=10)
+            st = self.lm.SERVER.status()
+            self.lm.SERVER.status()  # второй раз не дублирует
+        self.assertEqual(st["state"], "crashed")
+        self.assertIn("SIGKILL", st["log"])
+        self.assertEqual(self.lm._log_path().read_text().count("SIGKILL"), 1)
 
     def test_not_installed(self):
         with mock.patch.dict(os.environ, {"TASK_ORCH_MLX_BIN": ""}), \
