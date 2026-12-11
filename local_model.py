@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -169,10 +170,10 @@ class LocalModelServer:
             self.proc = None
             return self.status()
 
-    def _note_exit(self) -> None:
+    def _note_exit(self) -> bool:
         """Один раз дописывает в лог код выхода: без него падение «молча» не понять."""
         if self.proc is None or getattr(self.proc, "_exit_noted", False):
-            return
+            return False
         self.proc._exit_noted = True  # type: ignore[attr-defined]
         rc = self.proc.returncode
         if rc is not None and rc < 0:
@@ -193,27 +194,33 @@ class LocalModelServer:
         try:
             with open(_log_path(), "a", encoding="utf-8") as f:
                 f.write(msg)
+            return True
         except OSError:
-            pass
+            return False
 
     def status(self) -> dict:
         s = get_settings()
+        try:
+            full_log = _log_path().read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            full_log = ""
+        download = download_progress(full_log)
         port = self.port if self.managed_alive() else s["port"]
         alive = self.managed_alive()
         ready = port_responds(port)
-        if ready:
+        if ready and alive and download is not None and download < 100:
+            state = "loading"  # mlx_lm.server отвечает на /v1/models раньше, чем докачает модель
+        elif ready:
             state = "ready"
         elif alive:
             state = "loading"  # скачивает или загружает модель в память
         elif self.proc is not None:
             state = "crashed"
-            self._note_exit()
+            if self._note_exit():
+                full_log = _log_path().read_text(encoding="utf-8", errors="replace")
         else:
             state = "stopped"
-        try:
-            log_tail = _log_path().read_text(encoding="utf-8", errors="replace")[-4000:]
-        except OSError:
-            log_tail = ""
+        log_tail = _ACCESS_RE.sub("", full_log).replace("\n\n\n", "\n")[-4000:]  # без опросов статуса
         return {
             "settings": s,
             "installed": server_binary() is not None,
@@ -225,7 +232,18 @@ class LocalModelServer:
             "running_model": self.model if alive else None,
             "base_url": f"http://localhost:{port}/v1/chat/completions",
             "log": log_tail,
+            "download": download if state == "loading" else None,
         }
+
+
+_FETCH_RE = re.compile(r"Fetching \d+ files:\s*(\d+)%")
+_ACCESS_RE = re.compile(r'^.*"GET /v1/models HTTP/1\.[01]" 200 -\s*$', re.M)
+
+
+def download_progress(log: str) -> int | None:
+    """Процент последней строки «Fetching N files: X%» из лога (None — скачивания не было)."""
+    found = _FETCH_RE.findall(log)
+    return int(found[-1]) if found else None
 
 
 SERVER = LocalModelServer()

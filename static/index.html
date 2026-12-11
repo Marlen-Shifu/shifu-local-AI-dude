@@ -459,7 +459,7 @@ async function refreshLocalModel() {
   const [label, color] = LM_STATE[S.lm.state] || ["", ""];
   $("lmDot").innerHTML = S.lm.settings.model || S.lm.state !== "stopped" ? `<span style="color:${color}">${label.split(" ")[0]}</span>` : "";
   if ($("lmStatus")) {
-    $("lmStatus").innerHTML = `<span style="color:${color}">${label}</span>${S.lm.external ? " (сервер запущен вне программы)" : ""}${S.lm.running_model ? ` — ${esc(S.lm.running_model)}` : ""}`;
+    $("lmStatus").innerHTML = `<span style="color:${color}">${label}${S.lm.download != null ? ` скачано ${S.lm.download}% файлов` : ""}</span>${S.lm.external ? " (сервер запущен вне программы)" : ""}${S.lm.running_model ? ` — ${esc(S.lm.running_model)}` : ""}`;
     $("lmLog").textContent = S.lm.log || "(лог пуст)"; $("lmLog").scrollTop = $("lmLog").scrollHeight;
     $("lmStart").disabled = S.lm.managed || !S.lm.installed; $("lmStop").disabled = !S.lm.managed;
   }

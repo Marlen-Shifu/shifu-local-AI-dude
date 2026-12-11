@@ -1030,6 +1030,26 @@ class TestLocalModel(WebTestBase):
         self.assertEqual(env["HF_HOME"], "/x")
         self.assertEqual(env["MLX_MPI_LIBNAME"], "mlx-mpi-disabled.dylib")  # MPICH из Anaconda не грузится
 
+    def test_download_progress_keeps_loading(self):
+        self.assertIsNone(self.lm.download_progress("nothing"))
+        log = "Fetching 13 files:  31%|x| 4/13\rFetching 13 files:  77%|x| 10/13\n"
+        self.assertEqual(self.lm.download_progress(log), 77)
+        self.lm.save_settings(model="mlx-community/Test-4bit", port=self.free_port)
+        self.lm.SERVER.start()
+        for _ in range(100):
+            if self.lm.port_responds(self.free_port):
+                break
+            time.sleep(0.1)
+        with open(self.lm._log_path(), "a", encoding="utf-8") as f:
+            f.write(log + '127.0.0.1 - - [x] "GET /v1/models HTTP/1.1" 200 -\n')
+        st = self.lm.SERVER.status()
+        self.assertEqual(st["state"], "loading")  # сервер отвечает, но модель ещё качается
+        self.assertEqual(st["download"], 77)
+        self.assertNotIn("GET /v1/models", st["log"])
+        with open(self.lm._log_path(), "a", encoding="utf-8") as f:
+            f.write("Fetching 13 files: 100%|x| 13/13\n")
+        self.assertEqual(self.lm.SERVER.status()["state"], "ready")
+
     def test_crash_reason_in_log(self):
         launcher = self.home / "crash.sh"
         launcher.write_text("#!/bin/sh\necho starting\nkill -9 $$\n", encoding="utf-8")
