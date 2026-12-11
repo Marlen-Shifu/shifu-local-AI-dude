@@ -34,7 +34,7 @@ DEFAULT_CONFIG: dict = {
             "api_key_env": "",
             "model": "qwen2.5-coder:14b",
             "temperature": 0.1,
-            "max_tokens": 4096,
+            "max_tokens": 16000,  # запас под рассуждения reasoning-моделей (<think>)
             "input_price_per_1m": 0.0,
             "output_price_per_1m": 0.0,
         },
@@ -65,7 +65,7 @@ DEFAULT_CONFIG: dict = {
         ],
     },
     "checks": ["pytest"],
-    "timeouts": {"llm_seconds": 300, "check_seconds": 120},
+    "timeouts": {"llm_seconds": 1800, "check_seconds": 120},  # локальные модели бывают медленными
 }
 
 
@@ -76,6 +76,10 @@ PROVIDER_PRESETS = [
     {"id": "ollama", "label": "Ollama (локально, бесплатно)", "provider": _OAI,
      "base_url": "http://localhost:11434/v1/chat/completions", "api_key_env": "", "model": "qwen2.5-coder:14b",
      "temperature": 0.1, "input_price_per_1m": 0.0, "output_price_per_1m": 0.0},
+    {"id": "mlx", "label": "MLX / mlx_lm.server (локально, бесплатно)", "provider": _OAI,
+     "base_url": "http://localhost:8080/v1/chat/completions", "api_key_env": "",
+     "model": "впишите-тот-же-id-что-в---model", "temperature": 0.1,
+     "input_price_per_1m": 0.0, "output_price_per_1m": 0.0},
     {"id": "lmstudio", "label": "LM Studio (локально, бесплатно)", "provider": _OAI,
      "base_url": "http://localhost:1234/v1/chat/completions", "api_key_env": "", "model": "qwen2.5-coder-14b-instruct",
      "temperature": 0.1, "input_price_per_1m": 0.0, "output_price_per_1m": 0.0},

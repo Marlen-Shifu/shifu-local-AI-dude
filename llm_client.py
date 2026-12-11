@@ -35,6 +35,19 @@ class LLMResponse:
 # ------------------------------------------------------------------ parsing
 
 
+def strip_thinking(text: str) -> str:
+    """Убирает рассуждения reasoning-моделей (Qwen 3.x, DeepSeek-R1 и т.п.): <think>...</think>.
+
+    Шаблон чата иногда сам открывает <think>, и тогда в ответе есть только закрывающий тег.
+    Если рассуждение не закрыто (ответ обрезан по max_tokens), полезного текста нет.
+    """
+    if "</think>" in text:
+        return text.rsplit("</think>", 1)[1].lstrip()
+    if "<think>" in text:
+        return text.split("<think>", 1)[0].rstrip()
+    return text
+
+
 def parse_openai_response(data: dict) -> LLMResponse:
     try:
         choice = data["choices"][0]
@@ -45,7 +58,7 @@ def parse_openai_response(data: dict) -> LLMResponse:
         content = "".join(p.get("text", "") for p in content if isinstance(p, dict))
     usage = data.get("usage") or {}
     return LLMResponse(
-        text=content or "",
+        text=strip_thinking(content or ""),
         prompt_tokens=int(usage.get("prompt_tokens") or 0),
         completion_tokens=int(usage.get("completion_tokens") or 0),
         stop_reason=choice.get("finish_reason"),

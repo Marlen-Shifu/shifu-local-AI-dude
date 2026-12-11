@@ -338,6 +338,15 @@ class TestLLMClient(unittest.TestCase):
         self.assertEqual(body["messages"], [{"role": "user", "content": "USER"}])
         self.assertNotIn("temperature", body)  # null в конфиге → поле не отправляется
 
+    def test_openai_strips_thinking(self):
+        def parse(text):
+            return llm_client.parse_openai_response({"choices": [{"message": {"content": text}}]}).text
+        self.assertEqual(parse("<think>хм, подумаю</think>\n<<<FILE: a.py>>>\nx\n<<<END_FILE>>>"),
+                         "<<<FILE: a.py>>>\nx\n<<<END_FILE>>>")
+        self.assertEqual(parse("рассуждение без открывающего тега</think>Ответ"), "Ответ")
+        self.assertEqual(parse("<think>обрезано на середине"), "")
+        self.assertEqual(parse("обычный ответ"), "обычный ответ")
+
     def test_anthropic_simple_content0(self):
         r = llm_client.parse_anthropic_response(
             {"content": [{"type": "text", "text": "ok"}], "usage": {"input_tokens": 1, "output_tokens": 2}})
