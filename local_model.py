@@ -156,6 +156,11 @@ class LocalModelServer:
                 start_new_session=True,
             )
             log.close()  # дескриптор унаследован процессом
+            # macOS: не давать Mac заснуть, пока жив сервер (иначе сон обрывает скачивание)
+            caffeinate = shutil.which("caffeinate")
+            if caffeinate:
+                subprocess.Popen([caffeinate, "-i", "-w", str(self.proc.pid)],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
             self.model, self.port, self.started_at = s["model"], s["port"], time.time()
             return self.status()
 
