@@ -7,8 +7,15 @@ cd "$(dirname "$0")" || exit 1
 [ -f "$HOME/.zprofile" ] && source "$HOME/.zprofile" >/dev/null 2>&1
 [ -f "$HOME/.zshrc" ] && source "$HOME/.zshrc" >/dev/null 2>&1
 
+# Убираем Anaconda/conda из окружения: MLX ставится и работает на Python из Homebrew,
+# а библиотеки conda (MPICH и т.п.) могут подмешиваться и мешать.
+PATH="$(printf '%s' "$PATH" | tr ':' '\n' | grep -v -i -E 'anaconda|miniconda|miniforge|mambaforge|/condabin' | paste -sd: -)"
+export PATH
+unset CONDA_PREFIX CONDA_DEFAULT_ENV CONDA_SHLVL CONDA_EXE CONDA_PYTHON_EXE CONDA_PROMPT_MODIFIER _CE_CONDA _CE_M
+unset PYTHONHOME PYTHONPATH DYLD_LIBRARY_PATH DYLD_FALLBACK_LIBRARY_PATH
+
 PY=""
-for c in python3.14 python3.13 python3.12 python3.11 /opt/homebrew/bin/python3 /usr/local/bin/python3 python3; do
+for c in /opt/homebrew/bin/python3.14 /opt/homebrew/bin/python3.13 /opt/homebrew/bin/python3.12 python3.14 python3.13 python3.12 python3.11 /opt/homebrew/bin/python3 /usr/local/bin/python3 python3; do
   if command -v "$c" >/dev/null 2>&1 && "$c" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' 2>/dev/null; then
     PY="$c"; break
   fi

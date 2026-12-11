@@ -77,6 +77,20 @@ def save_settings(model: str | None = None, port: int | None = None, autostart: 
 # ------------------------------------------------------------------ server
 
 
+_CONDA_MARKERS = ("anaconda", "miniconda", "miniforge", "mambaforge", "/condabin")
+
+
+def clean_env(**extra) -> dict:
+    """Окружение без conda: чтобы MLX не подхватывал библиотеки Anaconda (MPICH и т.п.)."""
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(("CONDA_", "_CE_")) and k not in (
+               "PYTHONHOME", "PYTHONPATH", "DYLD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH")}
+    env["PATH"] = os.pathsep.join(
+        p for p in env.get("PATH", "").split(os.pathsep) if not any(m in p.lower() for m in _CONDA_MARKERS))
+    env.update(extra)
+    return env
+
+
 def server_binary() -> str | None:
     """mlx_lm.server: из .venv проекта, иначе из PATH (pipx и т.п.). Переопределение: TASK_ORCH_MLX_BIN."""
     override = os.environ.get("TASK_ORCH_MLX_BIN")
@@ -127,7 +141,7 @@ class LocalModelServer:
             if not binary:
                 raise LocalModelError("MLX не установлен: запустите install.command в папке программы.")
             MODELS_DIR.mkdir(exist_ok=True)
-            env = dict(os.environ, HF_HOME=str(MODELS_DIR))
+            env = clean_env(HF_HOME=str(MODELS_DIR))
             log = open(_log_path(), "w", encoding="utf-8")  # noqa: SIM115 — живет вместе с процессом
             log.write(f"$ mlx_lm.server --model {s['model']} --host 127.0.0.1 --port {s['port']}\n")
             log.write(f"(модели хранятся в {MODELS_DIR}; первый запуск скачивает модель — это долго)\n\n")

@@ -1020,6 +1020,15 @@ class TestLocalModel(WebTestBase):
         code, st = self.req("POST", "local-model/stop")
         self.assertEqual(st["state"], "stopped")
 
+    def test_clean_env_removes_conda(self):
+        with mock.patch.dict(os.environ, {"PATH": "/opt/anaconda3/bin:/opt/homebrew/bin:/usr/bin",
+                                          "CONDA_PREFIX": "/opt/anaconda3", "DYLD_LIBRARY_PATH": "/opt/anaconda3/lib"}):
+            env = self.lm.clean_env(HF_HOME="/x")
+        self.assertEqual(env["PATH"], "/opt/homebrew/bin:/usr/bin")
+        self.assertNotIn("CONDA_PREFIX", env)
+        self.assertNotIn("DYLD_LIBRARY_PATH", env)
+        self.assertEqual(env["HF_HOME"], "/x")
+
     def test_not_installed(self):
         with mock.patch.dict(os.environ, {"TASK_ORCH_MLX_BIN": ""}), \
                 mock.patch.object(self.lm, "VENV_DIR", self.home / "nope"), \
