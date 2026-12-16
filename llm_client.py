@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import socket
+import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -91,6 +94,68 @@ def parse_anthropic_response(data: dict) -> LLMResponse:
     )
 
 
+# ------------------------------------------------------------------ Claude Code (подписка)
+
+# Где обычно лежит claude, если программу запустили не из терминала (PATH урезан).
+CLAUDE_FALLBACK_PATHS = (
+    "~/.local/bin/claude", "~/.claude/local/claude", "/opt/homebrew/bin/claude", "/usr/local/bin/claude",
+)
+
+
+def find_claude_binary(configured: str = "claude") -> str | None:
+    """Путь к CLI Claude Code: из base_url роли (путь или имя), TASK_ORCH_CLAUDE_BIN, PATH, типичные места."""
+    override = os.environ.get("TASK_ORCH_CLAUDE_BIN")
+    if override:
+        return override
+    configured = (configured or "claude").strip()
+    if os.sep in configured or configured.startswith("~"):
+        path = os.path.expanduser(configured)
+        return path if os.access(path, os.X_OK) else None
+    found = shutil.which(configured)
+    if found:
+        return found
+    for cand in CLAUDE_FALLBACK_PATHS:
+        path = os.path.expanduser(cand)
+        if os.access(path, os.X_OK):
+            return path
+    return None
+
+
+def claude_code_env() -> dict:
+    """Окружение для claude -p: без ANTHROPIC_API_KEY, иначе Claude Code возьмет платный API вместо подписки."""
+    return {k: v for k, v in os.environ.items() if k not in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")}
+
+
+def parse_claude_code_output(stdout: str) -> LLMResponse:
+    text = (stdout or "").strip()
+    data = None
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        for line in reversed(text.splitlines()):  # на случай лишнего вывода перед JSON
+            try:
+                data = json.loads(line)
+                break
+            except json.JSONDecodeError:
+                continue
+    if isinstance(data, list):  # некоторые версии отдают массив событий
+        data = next((e for e in reversed(data) if isinstance(e, dict) and e.get("type") == "result"), None)
+    if not isinstance(data, dict):
+        raise LLMError(f"Claude Code вернул не JSON: {text[:300]}")
+    if data.get("is_error") or data.get("subtype") not in (None, "success"):
+        raise LLMError(f"Claude Code: ошибка: {str(data.get('result') or data.get('subtype'))[:500]}")
+    usage = data.get("usage") or {}
+    prompt = sum(int(usage.get(k) or 0) for k in
+                 ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
+    return LLMResponse(
+        text=str(data.get("result") or ""),
+        prompt_tokens=prompt,
+        completion_tokens=int(usage.get("output_tokens") or 0),
+        stop_reason=data.get("stop_reason"),
+        raw=data,
+    )
+
+
 # ------------------------------------------------------------------ client
 
 
@@ -171,8 +236,50 @@ class LLMClient:
             return urllib.request.build_opener(urllib.request.ProxyHandler({}))
         return urllib.request.build_opener()
 
+    # --- Claude Code CLI
+    def _claude_code(self, system: str, user: str, timeout: float) -> LLMResponse:
+        binary = find_claude_binary(self.cfg.get("base_url") or "claude")
+        if not binary:
+            raise LLMError(
+                f"[{self.role}] не найден Claude Code (команда claude). Установите его и войдите "
+                "в подписку командой `claude`, или укажите полный путь к claude в поле «Адрес API»."
+            )
+        cmd = [
+            binary, "-p",
+            "--model", self.cfg["model"],
+            "--output-format", "json",
+            "--tools", "",                     # только текст: без чтения файлов и команд
+            "--system-prompt", system,         # заменяет системный промпт Claude Code
+            "--no-session-persistence",
+            "--strict-mcp-config",
+            "--disable-slash-commands",
+        ]
+        # Пустая временная папка: чтобы не подхватывался CLAUDE.md и настройки чужого проекта.
+        with tempfile.TemporaryDirectory(prefix="orch-claude-") as cwd:
+            try:
+                proc = subprocess.run(
+                    cmd, input=user, capture_output=True, text=True, encoding="utf-8",
+                    timeout=timeout, cwd=cwd, env=claude_code_env(),
+                )
+            except subprocess.TimeoutExpired as exc:
+                raise LLMError(f"[{self.role}] Claude Code не ответил за {timeout:.0f}с") from exc
+            except OSError as exc:
+                raise LLMError(f"[{self.role}] не удалось запустить {binary}: {exc}") from exc
+        if proc.returncode != 0 and not proc.stdout.strip():
+            err = (proc.stderr or "").strip()[-500:]
+            hint = ""
+            if "log" in err.lower() and ("in" in err.lower() or "auth" in err.lower()):
+                hint = " Похоже, нужен вход: запустите в терминале `claude` и выполните /login."
+            raise LLMError(f"[{self.role}] Claude Code завершился с кодом {proc.returncode}: {err}{hint}")
+        try:
+            return parse_claude_code_output(proc.stdout)
+        except LLMError as exc:
+            raise LLMError(f"[{self.role}] {exc}") from exc
+
     # --- call
     def complete(self, system: str, user: str) -> LLMResponse:
+        if self.cfg["provider"] == "claude_code":
+            return self._claude_code(system, user, self.timeout)
         data = self._post(*self.build_request(system, user))
         if self.cfg["provider"] == "anthropic":
             result = parse_anthropic_response(data)
@@ -187,6 +294,10 @@ class LLMClient:
 
     def ping(self) -> str:
         """Короткий реальный запрос для проверки подключения (без повторов). Возвращает описание."""
+        if self.cfg["provider"] == "claude_code":
+            res = self._claude_code("Отвечай одним словом.", "Ответь: ок", min(self.timeout, 90))
+            model = next(iter((res.raw.get("modelUsage") or {}).keys()), self.cfg["model"])
+            return f"отвечает по подписке ({model}, {res.prompt_tokens + res.completion_tokens} ток.)"
         cfg = dict(self.cfg, max_tokens=min(int(self.cfg.get("max_tokens", 64)), 64))
         probe = LLMClient(self.role, cfg, timeout=min(self.timeout, 30), sleep=self.sleep)
         probe.max_attempts = 1

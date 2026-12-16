@@ -395,8 +395,8 @@ async function editModels() {
           ${presets.map(p => `<option value="${esc(p.id)}">${esc(p.label)}</option>`).join("")}</select>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:0 10px">
           <div><label>Модель</label><input data-r="${role}" data-k="model" value="${esc(r.model)}"></div>
-          <div><label>Протокол</label><select data-r="${role}" data-k="provider"><option value="openai_compatible" ${r.provider === "openai_compatible" ? "selected" : ""}>OpenAI-совместимый</option><option value="anthropic" ${r.provider === "anthropic" ? "selected" : ""}>Anthropic</option></select></div>
-          <div style="grid-column:1/-1"><label>Адрес API</label><input data-r="${role}" data-k="base_url" value="${esc(r.base_url)}"></div>
+          <div><label>Протокол</label><select data-r="${role}" data-k="provider"><option value="openai_compatible" ${r.provider === "openai_compatible" ? "selected" : ""}>OpenAI-совместимый</option><option value="anthropic" ${r.provider === "anthropic" ? "selected" : ""}>Anthropic</option><option value="claude_code" ${r.provider === "claude_code" ? "selected" : ""}>Claude Code (подписка)</option></select></div>
+          <div style="grid-column:1/-1"><label>Адрес API <span class="hint">(для Claude Code — команда claude или путь к ней)</span></label><input data-r="${role}" data-k="base_url" value="${esc(r.base_url)}"></div>
           <div><label>Имя ключа (пусто — без ключа)</label><input data-r="${role}" data-k="api_key_env" value="${esc(r.api_key_env || "")}" oninput="refreshKeys()"></div>
           <div><label>Ключ <span id="ks-${role}" class="hint"></span></label><input type="password" id="kv-${role}" placeholder="вставьте, чтобы сохранить/заменить" autocomplete="off"></div>
           <div><label>Цена вход, $ за 1M</label><input data-r="${role}" data-k="input_price_per_1m" type="number" step="0.01" value="${r.input_price_per_1m ?? 0}"></div>
@@ -416,7 +416,7 @@ function collectModels() {
   const cfg = S.cfgDraft;
   document.querySelectorAll("[data-r]").forEach(el => { const r = cfg.roles[el.dataset.r], k = el.dataset.k;
     r[k] = el.type === "number" ? Number(el.value || 0) : el.value.trim(); });
-  for (const r of Object.values(cfg.roles)) if (r.provider === "anthropic") r.temperature = null;
+  for (const r of Object.values(cfg.roles)) if (r.provider === "anthropic" || r.provider === "claude_code") r.temperature = null;
   cfg.checks = $("fChecks").value.split("\n").map(x => x.trim()).filter(Boolean);
   return cfg;
 }

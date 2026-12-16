@@ -950,6 +950,84 @@ class TestWebExtras(WebTestBase):
         self.assertTrue(all(r["ok"] for r in res.values()))
 
 
+# ===================================================================== Claude Code (подписка)
+
+FAKE_CLAUDE = r"""
+import sys, json, os
+args = sys.argv[1:]
+prompt = sys.stdin.read()
+log = os.environ.get("FAKE_CLAUDE_LOG")
+if log:
+    with open(log, "w") as f:
+        json.dump({"args": args, "stdin": prompt, "cwd": os.getcwd(),
+                   "has_key": "ANTHROPIC_API_KEY" in os.environ}, f)
+if os.environ.get("FAKE_CLAUDE_MODE") == "error":
+    print(json.dumps({"type": "result", "subtype": "success", "is_error": True, "result": "Invalid API key · Please run /login"}))
+    sys.exit(1)
+if os.environ.get("FAKE_CLAUDE_MODE") == "crash":
+    sys.stderr.write("Not logged in")
+    sys.exit(2)
+print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "ответ: " + prompt,
+                  "usage": {"input_tokens": 7, "cache_read_input_tokens": 3, "output_tokens": 4},
+                  "modelUsage": {"claude-opus-5-5": {}}}))
+"""
+
+
+@unittest.skipIf(os.name == "nt", "фейковый claude — shell-скрипт")
+class TestClaudeCodeProvider(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        script = self.tmp / "fake_claude.py"
+        script.write_text(FAKE_CLAUDE, encoding="utf-8")
+        self.bin = self.tmp / "claude"
+        self.bin.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n', encoding="utf-8")
+        self.bin.chmod(0o755)
+        self.log = self.tmp / "call.json"
+        patcher = mock.patch.dict(os.environ, {"FAKE_CLAUDE_LOG": str(self.log), "ANTHROPIC_API_KEY": "sk-test"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.cfg = {"provider": "claude_code", "base_url": str(self.bin), "model": "opus",
+                    "max_tokens": 16000, "temperature": None}
+
+    def test_complete_uses_subscription_cli(self):
+        res = LLMClient("planner", self.cfg, timeout=30).complete("SYS", "привет")
+        self.assertEqual(res.text, "ответ: привет")
+        self.assertEqual((res.prompt_tokens, res.completion_tokens), (10, 4))
+        call = json.loads(self.log.read_text())
+        self.assertEqual(call["stdin"], "привет")
+        args = call["args"]
+        self.assertIn("-p", args)
+        self.assertEqual(args[args.index("--model") + 1], "opus")
+        self.assertEqual(args[args.index("--tools") + 1], "")
+        self.assertEqual(args[args.index("--system-prompt") + 1], "SYS")
+        self.assertFalse(call["has_key"])  # иначе списание пойдет с API, а не с подписки
+        self.assertIn("orch-claude-", call["cwd"])
+
+    def test_errors(self):
+        with mock.patch.dict(os.environ, {"FAKE_CLAUDE_MODE": "error"}):
+            with self.assertRaises(LLMError) as cm:
+                LLMClient("planner", self.cfg).complete("s", "u")
+        self.assertIn("/login", str(cm.exception))
+        with mock.patch.dict(os.environ, {"FAKE_CLAUDE_MODE": "crash"}):
+            with self.assertRaises(LLMError) as cm:
+                LLMClient("planner", self.cfg).complete("s", "u")
+        self.assertIn("Not logged in", str(cm.exception))
+        cfg = dict(self.cfg, base_url=str(self.tmp / "nope" / "claude"))
+        with self.assertRaises(LLMError) as cm:
+            LLMClient("planner", cfg).complete("s", "u")
+        self.assertIn("не найден Claude Code", str(cm.exception))
+
+    def test_ping_and_config(self):
+        self.assertIn("по подписке (claude-opus-5-5", LLMClient("reviewer", self.cfg).ping())
+        cfg = cfgmod.default_config()
+        preset = next(p for p in cfgmod.PROVIDER_PRESETS if p["id"] == "claude-code-opus")
+        cfg["roles"]["planner"].update({k: v for k, v in preset.items() if k not in ("id", "label")})
+        cfgmod.validate_config(cfg)
+        with mock.patch.object(llm_client.shutil, "which", return_value=str(self.bin)):
+            self.assertEqual(llm_client.find_claude_binary("claude"), str(self.bin))
+
+
 # ===================================================================== local model (MLX) manager
 
 FAKE_MLX_SERVER = r"""

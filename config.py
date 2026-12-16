@@ -10,7 +10,7 @@ AI_DIR_NAME = ".ai-tasks"
 CONFIG_FILE_NAME = "config.json"
 
 ROLES = ("planner", "executor", "reviewer")
-PROVIDERS = ("openai_compatible", "anthropic")
+PROVIDERS = ("openai_compatible", "anthropic", "claude_code")
 ROLE_REQUIRED_KEYS = ("provider", "base_url", "model", "max_tokens")
 
 # Примечание: у актуальных моделей Claude параметры сэмплирования (temperature)
@@ -95,6 +95,12 @@ PROVIDER_PRESETS = [
     {"id": "openai", "label": "OpenAI", "provider": _OAI,
      "base_url": "https://api.openai.com/v1/chat/completions", "api_key_env": "OPENAI_API_KEY",
      "model": "gpt-4o-mini", "temperature": 0.1, "input_price_per_1m": 0.0, "output_price_per_1m": 0.0},
+    {"id": "claude-code-opus", "label": "Claude Opus по подписке (через Claude Code)", "provider": "claude_code",
+     "base_url": "claude", "api_key_env": "", "model": "opus", "temperature": None,
+     "input_price_per_1m": 0.0, "output_price_per_1m": 0.0},
+    {"id": "claude-code-sonnet", "label": "Claude Sonnet по подписке (через Claude Code)", "provider": "claude_code",
+     "base_url": "claude", "api_key_env": "", "model": "sonnet", "temperature": None,
+     "input_price_per_1m": 0.0, "output_price_per_1m": 0.0},
     {"id": "claude-haiku", "label": "Claude Haiku 5.5 (дешёвый Claude)", "provider": "anthropic",
      "base_url": "https://api.anthropic.com/v1/messages", "api_key_env": "ANTHROPIC_API_KEY",
      "model": "claude-haiku-5-5", "temperature": None, "input_price_per_1m": 0.10, "output_price_per_1m": 0.50},
