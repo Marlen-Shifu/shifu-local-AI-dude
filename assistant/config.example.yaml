@@ -1,0 +1,58 @@
+# Скопируйте в config.yaml и отредактируйте. Секреты — только в .env.
+
+user:
+  id: owner
+  timezone: Asia/Almaty          # все даты в этом поясе, ISO 8601
+  language: ru                   # язык по умолчанию: ru | kk
+  allowed_telegram_ids: []       # бот отвечает только этим Telegram user_id
+  profile:
+    name: ""
+    city: "Тараз"
+    contacts: []                 # имена контактов -> маршрутизатор считает их персональными данными
+
+llm:                             # локальная модель: mlx_lm.server на этом Маке
+  base_url: http://localhost:8080/v1
+  local_model: mlx-community/Qwen2.5-7B-Instruct-4bit   # впишите вашу модель Qwen
+  classifier_model: null         # null -> та же, что local_model
+  temperature: 0
+  timeout_s: 180
+  chat_template_kwargs:          # для Qwen3: без «размышлений»
+    enable_thinking: false
+
+embeddings:                      # эмбеддинги для памяти (ru/kk), считаются локально
+  backend: sentence_transformers
+  model: BAAI/bge-m3
+  device: auto                   # auto -> mps на Маке
+
+cloud:                           # любой OpenAI-совместимый API; ключ в .env (CLOUD_API_KEY)
+  base_url: ""                   # например https://api.openai.com/v1 ; пусто -> облако отключено
+  model: ""
+  timeout_s: 60
+
+router:
+  mode: hybrid                   # force_cloud | force_local | hybrid
+
+storage:
+  data_dir: data
+  db_file: assistant.db
+  chroma_dir: chroma
+  encrypt: false                 # шифрование SQLite не реализовано (см. README)
+
+home_assistant:
+  mode: mock                     # mock | real ; токен в .env (HA_TOKEN)
+  url: http://localhost:8123
+  mock_file: services/mock_home.json
+
+services:                        # отключение сервиса — удалить строку
+  - reminders
+  - shopping
+  - home
+  # - calendar                   # TODO: точка 2
+  # - expenses                   # TODO: точка 2
+
+web:
+  host: 127.0.0.1                # только localhost
+  port: 8000
+
+agent:
+  max_steps: 8

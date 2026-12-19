@@ -1,0 +1,17 @@
+# Зависимости ассистента (отдельно от оркестратора, который работает на одной стандартной библиотеке).
+# Версии проверены установкой. Остальные зависимости (aiogram, fastapi, chromadb,
+# sentence-transformers) добавляются на своих этапах.
+httpx==0.29.0
+PyYAML==6.0.5
+python-dotenv==1.2.4
+tzdata==2026.6
+mcp==2.4.0            # API сверен с установленным кодом: MCPServer, Client, Tool.input_schema, CallToolResult.is_error
+jsonschema==4.26.0    # проверка аргументов вызовов в core/security.py
+APScheduler==3.11.3   # напоминания
+
+# локальная модель (только Apple Silicon; на Linux ставится mlx[cpu])
+mlx-lm==0.32.2
+
+# тесты
+pytest==9.2.0
+pytest-asyncio==1.5.0
