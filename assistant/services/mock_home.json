@@ -1,0 +1,14 @@
+[
+  {"entity_id": "light.living_room", "state": "on", "attributes": {"friendly_name": "Свет в гостиной", "brightness": 255}},
+  {"entity_id": "light.kitchen", "state": "off", "attributes": {"friendly_name": "Свет на кухне"}},
+  {"entity_id": "light.bedroom", "state": "on", "attributes": {"friendly_name": "Свет в спальне", "brightness": 255}},
+  {"entity_id": "switch.kettle", "state": "off", "attributes": {"friendly_name": "Чайник"}},
+  {"entity_id": "climate.bedroom", "state": "heat", "attributes": {"friendly_name": "Кондиционер в спальне", "temperature": 24, "min_temp": 16, "max_temp": 30}},
+  {"entity_id": "cover.bedroom_curtain", "state": "open", "attributes": {"friendly_name": "Шторы в спальне", "device_class": "curtain"}},
+  {"entity_id": "cover.garage_gate", "state": "closed", "attributes": {"friendly_name": "Ворота гаража", "device_class": "gate"}},
+  {"entity_id": "media_player.tv", "state": "off", "attributes": {"friendly_name": "Телевизор"}},
+  {"entity_id": "lock.front_door", "state": "locked", "attributes": {"friendly_name": "Замок входной двери"}},
+  {"entity_id": "alarm_control_panel.home", "state": "disarmed", "attributes": {"friendly_name": "Сигнализация"}},
+  {"entity_id": "valve.gas_main", "state": "open", "attributes": {"friendly_name": "Газовый кран", "device_class": "gas"}},
+  {"entity_id": "sensor.living_room_temperature", "state": "22.5", "attributes": {"friendly_name": "Температура в гостиной", "unit_of_measurement": "°C"}}
+]
