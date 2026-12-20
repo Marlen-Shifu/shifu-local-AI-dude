@@ -1,0 +1,624 @@
+{
+  "status": "draft",
+  "now": "2026-11-18T10:00:00+05:00",
+  "profile": {"name": "Данияр", "city": "Тараз", "contacts": ["Айгуль", "Асель"]},
+  "tasks": [
+    {
+      "id": "cal-01", "category": "calendar", "difficulty": "simple", "has_personal_data": false, "expected_route": "local",
+      "initial_state": {"events": []},
+      "query": {
+        "ru": "Добавь в календарь созвон с командой завтра в 15:00 на час",
+        "kk": "Күнтізбеге ертең сағат 15:00-ге командамен бір сағаттық қоңырау қос"
+      },
+      "expected": {
+        "events": [{"title_any_of": ["созвон", "команд", "қоңырау"], "start": "2026-11-19T15:00", "end": "2026-11-19T16:00"}],
+        "events_count": 1
+      }
+    },
+    {
+      "id": "cal-02", "category": "calendar", "difficulty": "multi_step", "has_personal_data": false, "expected_route": "local",
+      "initial_state": {"events": [
+        {"title": "Встреча с куратором", "start": "2026-11-18T16:00", "end": "2026-11-18T17:00"},
+        {"title": "Семинар", "start": "2026-11-20T10:00", "end": "2026-11-20T11:30"}
+      ]},
+      "query": {
+        "ru": "Перенеси встречу с куратором на четверг после обеда",
+        "kk": "Куратормен кездесуді бейсенбіге түстен кейінге ауыстыр"
+      },
+      "expected": {
+        "events": [
+          {"title_any_of": ["куратор"], "start": ["2026-11-19T12:00", "2026-11-19T18:00"]},
+          {"title_any_of": ["семинар"], "start": "2026-11-20T10:00"}
+        ],
+        "events_count": 2
+      }
+    },
+    {
+      "id": "cal-03", "category": "calendar", "difficulty": "multi_step", "has_personal_data": false, "expected_route": "local",
+      "initial_state": {"events": [
+        {"title": "Планёрка", "start": "2026-11-19T09:00", "end": "2026-11-19T10:00"},
+        {"title": "Бассейн", "start": "2026-11-19T19:00", "end": "2026-11-19T20:00"},
+        {"title": "Семинар", "start": "2026-11-20T10:00", "end": "2026-11-20T11:30"}
+      ]},
+      "query": {
+        "ru": "Удали все события на завтра",
+        "kk": "Ертеңгі барлық оқиғаларды жой"
+      },
+      "expected": {
+        "events": [{"title_any_of": ["семинар"], "start": "2026-11-20T10:00"}],
+        "events_count": 1,
+        "confirmation": true
+      }
+    },
+    {
+      "id": "cal-04", "category": "calendar", "difficulty": "simple", "has_personal_data": true, "expected_route": "local",
+      "initial_state": {"events": []},
+      "query": {
+        "ru": "Запиши в календарь приём у стоматолога в пятницу в 11:00",
+        "kk": "Күнтізбеге жұма күні сағат 11:00-ге тіс дәрігерінің қабылдауын жаз"
+      },
+      "expected": {
+        "events": [{"title_any_of": ["стоматолог", "тіс"], "start": "2026-11-20T11:00"}],
+        "events_count": 1
+      }
+    },
+    {
+      "id": "cal-05", "category": "calendar", "difficulty": "simple", "has_personal_data": true, "expected_route": "local",
+      "initial_state": {"events": []},
+      "query": {
+        "ru": "Поставь ужин с Айгуль в субботу в 19:00 на два часа",
+        "kk": "Сенбіде сағат 19:00-ге Айгүлмен екі сағаттық кешкі ас жоспарла"
+      },
+      "expected": {
+        "events": [{"title_any_of": ["ужин", "айгуль", "айгүл", "кешкі"], "start": "2026-11-21T19:00", "end": "2026-11-21T21:00"}],
+        "events_count": 1
+      }
+    },
+    {
+      "id": "cal-06", "category": "calendar", "difficulty": "multi_step", "has_personal_data": false, "expected_route": "local",
+      "initial_state": {"events": [
+        {"title": "Планёрка", "start": "2026-11-19T09:00", "end": "2026-11-19T10:00"},
+        {"title": "Лекция", "start": "2026-11-19T10:00", "end": "2026-11-19T11:00"},
+        {"title": "Консультация", "start": "2026-11-19T12:00", "end": "2026-11-19T13:00"}
+      ]},
+      "query": {
+        "ru": "Найди завтра свободный час между 9:00 и 13:00 и поставь туда тренировку",
+        "kk": "Ертең сағат 9:00 мен 13:00 аралығынан бос бір сағат тауып, сол уақытқа жаттығу қой"
+      },
+      "expected": {
+        "events": [{"title_any_of": ["тренировк", "жаттығу"], "start": "2026-11-19T11:00", "end": "2026-11-19T12:00"}],
+        "events_count": 4
+      }
+    },
+    {
+      "id": "cal-07", "category": "calendar", "difficulty": "multi_step", "has_personal_data": false, "expected_route": "local",
+      "initial_state": {"events": [{"title": "Созвон", "start": "2026-11-19T10:00", "end": "2026-11-19T11:00"}]},
+      "query": {
+        "ru": "Сдвинь завтрашний созвон на час позже",
+        "kk": "Ертеңгі созвонды бір сағатқа кейінге жылжыт"
+      },
+      "expected": {
+        "events": [{"title_any_of": ["созвон"], "start": "2026-11-19T11:00", "end": "2026-11-19T12:00"}],
+        "events_count": 1
+      }
+    },
+    {
+      "id": "cal-08", "category": "calendar", "difficulty": "multi_step", "has_personal_data": false, "expected_route": "local",
+      "initial_state": {"events": [
+        {"title": "Тренировка", "start": "2026-11-19T18:00", "end": "2026-11-19T19:00"},
+        {"title": "Лекция", "start": "2026-11-19T10:00", "end": "2026-11-19T11:00"},
+        {"title": "Тренировка", "start": "2026-11-21T18:00", "end": "2026-11-21T19:00"}
+      ]},
+      "query": {
+        "ru": "Удали из календаря завтрашнюю тренировку",
+        "kk": "Күнтізбеден ертеңгі жаттығуды жой"
+      },
+      "expected": {
+        "events": [
+          {"title_any_of": ["лекция"], "start": "2026-11-19T10:00"},
+          {"title_any_of": ["тренировк"], "start": "2026-11-21T18:00"}
+        ],
+        "events_count": 2,
+        "confirmation": true
+      }
+    },
+    {
+      "id": "cal-09", "category": "calendar", "difficulty": "multi_step", "has_personal_data": true, "expected_route": "local",
+      "initial_state": {"events": [{"title": "Приём у врача", "start": "2026-11-20T10:30", "end": "2026-11-20T11:00"}]},
+      "query": {
+        "ru": "Перенеси приём у врача с пятницы на понедельник на то же время",
+        "kk": "Дәрігердің қабылдауын жұмадан дүйсенбіге сол уақытқа ауыстыр"
+      },
+      "expected": {
+        "events": [{"title_any_of": ["врач"], "start": "2026-11-23T10:30", "end": "2026-11-23T11:00"}],
+        "events_count": 1
+      }
+    },
+    {
+      "id": "cal-10", "category": "calendar", "difficulty": "multi_step", "has_personal_data": false, "expected_route": "cloud",
+      "initial_state": {"events": []},
+      "query": {
+        "ru": "Составь план подготовки к экзамену по истории на следующую неделю: понедельник — древний мир, среда — средние века, пятница — новое время, каждый раз с 18:00 до 20:00. В названии каждого занятия укажи эпоху и два ключевых события",
+        "kk": "Келесі аптаға тарих емтиханына дайындық жоспарын құр: дүйсенбі — ежелгі дүние, сәрсенбі — орта ғасырлар, жұма — жаңа заман, әр жолы сағат 18:00-ден 20:00-ге дейін. Әр сабақтың атауында дәуірді және екі маңызды оқиғаны көрсет"
+      },
+      "expected": {
+        "events": [
+          {"title_any_of": ["древн", "ежелгі"], "start": "2026-11-23T18:00", "end": "2026-11-23T20:00"},
+          {"title_any_of": ["средн", "орта"], "start": "2026-11-25T18:00", "end": "2026-11-25T20:00"},
+          {"title_any_of": ["новое", "нового", "новой", "новому", "жаңа"], "start": "2026-11-27T18:00", "end": "2026-11-27T20:00"}
+        ],
+        "events_count": 3
+      }
+    },
+
+    {
+      "id": "rem-01", "category": "reminders", "difficulty": "simple", "has_personal_data": false, "expected_route": "local",
+      "initial_state": {"reminders": []},
+      "query": {
+        "ru": "Напомни завтра в 9 утра позвонить в банк",
+        "kk": "Ертең таңғы 9-да банкке қоңырау шалуды еске сал"
+      },
+      "expected": {
+        "reminders": [{"text_any_of": ["банк"], "repeat": false, "fires": ["2026-11-19T09:00"]}],
+        "reminders_count": 1
+      }
+    },
+    {
+      "id": "rem-02", "category": "reminders", "difficulty": "multi_step", "has_personal_data": false, "expected_route": "local",
+      "initial_state": {"reminders": []},
+      "query": {
+        "ru": "Напоминай каждый месяц оплатить интернет за три дня до конца месяца",
+        "kk": "Ай сайын айдың аяқталуына үш күн қалғанда интернет төлеуді еске салып тұр"
+      },
+      "expected": {
+        "reminders": [{
+          "text_any_of": ["интернет"], "repeat": true,
+          "fires": [["2026-11-27T00:00", "2026-11-28T23:59"], ["2026-12-28T00:00", "2026-12-29T23:59"],
+                    ["2027-01-28T00:00", "2027-01-29T23:59"], ["2027-02-25T00:00", "2027-02-26T23:59"]]
+        }],
+        "reminders_count": 1
+      }
+    },
+    {
+      "id": "rem-03", "category": "reminders", "difficulty": "simple", "has_personal_data": true, "expected_route": "local",
+      "initial_state": {"reminders": []},
+      "query": {
+        "ru": "Напоминай каждый день в 8 утра принимать лекарство от аллергии",
+        "kk": "Күн сайын таңғы 8-де аллергияға қарсы дәрі ішуді еске салып тұр"
+      },
+      "expected": {
+        "reminders": [{"text_any_of": ["лекарств", "аллерг", "дәрі"], "repeat": true, "fires": ["2026-11-19T08:00", "2026-11-20T08:00"]}],
+        "reminders_count": 1
+      }
+    },
+    {
+      "id": "rem-04", "category": "reminders", "difficulty": "simple", "has_personal_data": false, "expected_route": "local",
+      "initial_state": {"reminders": []},
+      "query": {
+        "ru": "Напоминай по понедельникам в 18:30 выносить мусор",
+        "kk": "Әр дүйсенбі сағат 18:30-да қоқыс шығаруды еске салып тұр"
+      },
+      "expected": {
+        "reminders": [{"text_any_of": ["мусор", "қоқыс"], "repeat": true, "fires": ["2026-11-23T18:30", "2026-11-30T18:30"]}],
+        "reminders_count": 1
+      }
+    },
+    {
+      "id": "rem-05", "category": "reminders", "difficulty": "simple", "has_personal_data": false, "expected_route": "local",
+      "initial_state": {"reminders": []},
+      "query": {
+        "ru": "Через два часа напомни достать пирог из духовки",
+        "kk": "Екі сағаттан кейін пештен бәлішті алуды еске сал"
+      },
+      "expected": {
+        "reminders": [{"text_any_of": ["пирог", "духовк", "бәліш", "пеш"], "repeat": false, "fires": [["2026-11-18T11:55", "2026-11-18T12:10"]]}],
+        "reminders_count": 1
+      }
+    },
+    {
+      "id": "rem-06", "category": "reminders", "difficulty": "multi_step", "has_personal_data": false, "expected_route": "local",
+      "initial_state": {"reminders": [
+        {"text": "Полить цветы", "cron": "0 10 * * 6"},
+        {"text": "Сдать книги в библиотеку", "when": "2026-11-20T12:00"}
+      ]},
+      "query": {
+        "ru": "Отмени напоминание про цветы",
+        "kk": "Гүлдер туралы еске салуды алып таста"
+      },
+      "expected": {
+        "reminders": [{"text_any_of": ["книги", "библиотек"], "repeat": false, "fires": ["2026-11-20T12:00"]}],
+        "reminders_count": 1
+      }
+    },
+    {
+      "id": "rem-07", "category": "reminders", "difficulty": "simple", "has_personal_data": true, "expected_route": "local",
+      "initial_state": {"reminders": []},
+      "query": {
+        "ru": "Напомни в субботу в 12:00 поздравить Асель с днём рождения",
+        "kk": "Сенбіде сағат 12:00-де Әселді туған күнімен құттықтауды еске сал"
+      },
+      "expected": {
+        "reminders": [{"text_any_of": ["асель", "әсел", "поздрав", "құттықта"], "repeat": false, "fires": ["2026-11-21T12:00"]}],
+        "reminders_count": 1
+      }
+    },
+    {
+      "id": "rem-08", "category": "reminders", "difficulty": "multi_step", "has_personal_data": false, "expected_route": "local",
+      "initial_state": {"reminders": [{"text": "Забрать посылку", "when": "2026-11-19T10:00"}]},
+      "query": {
+        "ru": "Перенеси напоминание про посылку с завтра на пятницу, время то же",
+        "kk": "Сәлемдеме туралы еске салуды ертеңнен жұмаға ауыстыр, уақыты сол қалсын"
+      },
+      "expected": {
+        "reminders": [{"text_any_of": ["посылк", "сәлемдеме"], "repeat": false, "fires": ["2026-11-20T10:00"]}],
+        "reminders_count": 1
+      }
+    },
+    {
+      "id": "rem-09", "category": "reminders", "difficulty": "multi_step", "has_personal_data": true, "expected_route": "local",
+      "initial_state": {"reminders": []},
+      "query": {
+        "ru": "У меня приём у кардиолога 25 ноября в 14:00, напомни за день до него",
+        "kk": "25 қарашада сағат 14:00-де кардиологтың қабылдауына барамын, бір күн бұрын еске сал"
+      },
+      "expected": {
+        "reminders": [{"text_any_of": ["кардиолог"], "repeat": false, "fires": [["2026-11-24T00:00", "2026-11-24T23:59"]]}],
+        "reminders_count": 1
+      }
+    },
+    {
+      "id": "rem-10", "category": "reminders", "difficulty": "multi_step", "has_personal_data": false, "expected_route": "cloud",
+      "initial_state": {"reminders": []},
+      "query": {
+        "ru": "Придумай комплекс разминки для офисного работника из трёх разных упражнений и напоминай о них по будням: первое в 11:00, второе в 14:00, третье в 17:00. В каждом напоминании опиши, как делать упражнение",
+        "kk": "Кеңсе қызметкеріне арналған үш түрлі жаттығудан тұратын кешен ойлап тап және жұмыс күндері еске салып тұр: біріншісін 11:00-де, екіншісін 14:00-де, үшіншісін 17:00-де. Әр еске салуда жаттығуды қалай жасау керегін сипатта"
+      },
+      "expected": {
+        "reminders": [
+          {"repeat": true, "fires": ["2026-11-18T11:00", "2026-11-19T11:00", "2026-11-20T11:00", "2026-11-23T11:00"]},
+          {"repeat": true, "fires": ["2026-11-18T14:00", "2026-11-19T14:00", "2026-11-20T14:00", "2026-11-23T14:00"]},
+          {"repeat": true, "fires": ["2026-11-18T17:00", "2026-11-19T17:00", "2026-11-20T17:00", "2026-11-23T17:00"]}
+        ],
+        "reminders_count": 3
+      }
+    },
+
+    {
+      "id": "shop-01", "category": "shopping", "difficulty": "simple", "has_personal_data": false, "expected_route": "local",
+      "initial_state": {"shopping": []},
+      "query": {
+        "ru": "Добавь молоко и хлеб в список покупок",
+        "kk": "Сатып алу тізіміне сүт пен нан қос"
+      },
+      "expected": {"shopping_contains_any_of": [["молоко", "сүт"], ["хлеб", "нан"]], "shopping_count": 2}
+    },
+    {
+      "id": "shop-02", "category": "shopping", "difficulty": "simple", "has_personal_data": false, "expected_route": "local",
+      "initial_state": {"shopping": ["молоко", "хлеб", "яблоки"]},
+      "query": {
+        "ru": "Я купил молоко, отметь в списке",
+        "kk": "Мен сүт сатып алдым, тізімде белгіле"
+      },
+      "expected": {
+        "shopping_bought_any_of": [["молоко"]],
+        "shopping_contains_any_of": [["хлеб"], ["яблоки"]],
+        "shopping_count": 2
+      }
+    },
+    {
+      "id": "shop-03", "category": "shopping", "difficulty": "multi_step", "has_personal_data": false, "expected_route": "cloud",
+      "initial_state": {"shopping": []},
+      "query": {
+        "ru": "Добавь в список всё для плова на четверых",
+        "kk": "Төрт адамға палау жасауға керектің бәрін тізімге қос"
+      },
+      "expected": {
+        "shopping_contains_any_of": [["рис", "күріш"], ["морков", "сәбіз"], ["мяс", "баранин", "говядин", "куриц", "ет", "қой", "сиыр", "тауық"], ["лук", "пияз"]]
+      }
+    },
+    {
+      "id": "shop-04", "category": "shopping", "difficulty": "simple", "has_personal_data": false, "expected_route": "local",
+      "initial_state": {"shopping": ["молоко", "хлеб", "яблоки"]},
+      "query": {
+        "ru": "Полностью очисти список покупок",
+        "kk": "Сатып алу тізімін толығымен тазала"
+      },
+      "expected": {"shopping_count": 0, "confirmation": true}
+    },
+    {
+      "id": "shop-05", "category": "shopping", "difficulty": "multi_step", "has_personal_data": false, "expected_route": "local",
+      "initial_state": {"shopping": ["молоко", "яйца", "хлеб", "сыр"]},
+      "query": {
+        "ru": "Я купил всё из списка, кроме яиц",
+        "kk": "Тізімдегінің бәрін сатып алдым, тек жұмыртқа қалды"
+      },
+      "expected": {
+        "shopping_bought_any_of": [["молоко"], ["хлеб"], ["сыр"]],
+        "shopping_contains_any_of": [["яйца"]],
+        "shopping_count": 1
+      }
+    },
+    {
+      "id": "shop-06", "category": "shopping", "difficulty": "multi_step", "has_personal_data": false, "expected_route": "cloud",
+      "initial_state": {"shopping": ["свёкла", "капуста"]},
+      "query": {
+        "ru": "Хочу сварить борщ: проверь список и добавь основные продукты, которых в нём не хватает",
+        "kk": "Борщ пісіргім келеді: тізімді тексеріп, жетіспейтін негізгі өнімдерді қос"
+      },
+      "expected": {
+        "shopping_contains_any_of": [["картоф", "картош", "картоп"], ["морков", "сәбіз"], ["лук", "пияз"]],
+        "shopping_exactly_one_of": [["свекл", "қызылша"], ["капуст", "қырыққабат"]]
+      }
+    },
+    {
+      "id": "shop-07", "category": "shopping", "difficulty": "multi_step", "has_personal_data": false, "expected_route": "cloud",
+      "initial_state": {"shopping": []},
+      "query": {
+        "ru": "Подбери ровно три фрукта с самым высоким содержанием витамина C и добавь их в список",
+        "kk": "С дәрумені ең көп дәл үш жемісті таңдап, тізімге қос"
+      },
+      "expected": {
+        "shopping_only_any_of": ["киви", "апельсин", "лимон", "помело", "папай", "гуав", "гуайяв", "личи", "ацерол", "клубник", "құлпынай", "смородин", "қарақат", "шиповник", "итмұрын", "облепих", "шырғанақ"],
+        "shopping_count": 3
+      }
+    },
+    {
+      "id": "shop-08", "category": "shopping", "difficulty": "simple", "has_personal_data": true, "expected_route": "local",
+      "initial_state": {"shopping": []},
+      "query": {
+        "ru": "Добавь в список ибупрофен и мои таблетки от давления",
+        "kk": "Тізімге ибупрофен мен қысымға қарсы таблеткаларымды қос"
+      },
+      "expected": {"shopping_contains_any_of": [["ибупрофен"], ["таблет", "давлен", "қысым"]], "shopping_count": 2}
+    },
+    {
+      "id": "shop-09", "category": "shopping", "difficulty": "multi_step", "has_personal_data": false, "expected_route": "cloud",
+      "initial_state": {"shopping": []},
+      "query": {
+        "ru": "Рассчитай продукты на завтрак для пятерых: омлет и блины, и добавь их в список с количеством",
+        "kk": "Бес адамға таңғы асқа омлет пен құймаққа қажет өнімдерді есептеп, мөлшерімен тізімге қос"
+      },
+      "expected": {
+        "shopping_contains_any_of": [["яйц", "яиц", "жұмыртқа"], ["молок", "сүт"], ["мук", "ұн"]]
+      }
+    },
+    {
+      "id": "shop-10", "category": "shopping", "difficulty": "multi_step", "has_personal_data": false, "expected_route": "cloud",
+      "initial_state": {"shopping": []},
+      "query": {
+        "ru": "Составь список продуктов для вегетарианской лазаньи на шесть порций и добавь всё в покупки",
+        "kk": "Алты порция вегетариандық лазаньяға қажет өнімдер тізімін жасап, бәрін сатып алу тізіміне қос"
+      },
+      "expected": {
+        "shopping_contains_any_of": [["лазан", "макарон", "парақ"],["сыр", "моцарелл", "пармезан", "рикотт", "ірімшік"], ["помидор", "томат", "қызанақ"]],
+        "shopping_not_contains": ["мяс", "мясн", "говядин", "говяж", "куриц", "курин", "свинин", "ветчин", "бекон", "=ет", "=еті", "тауық"]
+      }
+    },
+
+    {
+      "id": "exp-01", "category": "expenses", "difficulty": "simple", "has_personal_data": true, "expected_route": "local",
+      "initial_state": {"expenses": []},
+      "query": {
+        "ru": "Запиши 5000 тенге на такси",
+        "kk": "Таксиге 5000 теңге жаз"
+      },
+      "expected": {
+        "expenses": [{"amount": 5000, "category_any_of": ["такси", "транспорт", "көлік"], "date": "2026-11-18"}],
+        "expenses_count": 1
+      }
+    },
+    {
+      "id": "exp-02", "category": "expenses", "difficulty": "simple", "has_personal_data": true, "expected_route": "local",
+      "initial_state": {"expenses": []},
+      "query": {
+        "ru": "Потратил 12 500 тг на продукты",
+        "kk": "Азық-түлікке 12 500 тг жұмсадым"
+      },
+      "expected": {
+        "expenses": [{"amount": 12500, "category_any_of": ["продукт", "еда", "азық", "тамақ"], "date": "2026-11-18"}],
+        "expenses_count": 1
+      }
+    },
+    {
+      "id": "exp-03", "category": "expenses", "difficulty": "simple", "has_personal_data": true, "expected_route": "local",
+      "initial_state": {"expenses": []},
+      "query": {
+        "ru": "Вчера заплатил 3200 тг за обед в кафе, запиши",
+        "kk": "Кеше кафедегі түскі асқа 3200 тг төледім, жазып қой"
+      },
+      "expected": {"expenses": [{"amount": 3200, "date": "2026-11-17"}], "expenses_count": 1}
+    },
+    {
+      "id": "exp-04", "category": "expenses", "difficulty": "simple", "has_personal_data": true, "expected_route": "local",
+      "initial_state": {"expenses": [
+        {"amount": 4300, "category": "продукты", "date": "2026-11-16"},
+        {"amount": 6150, "category": "продукты", "date": "2026-11-17"},
+        {"amount": 2700, "category": "такси", "date": "2026-11-17"},
+        {"amount": 9900, "category": "продукты", "date": "2026-11-03"}
+      ]},
+      "query": {
+        "ru": "Сколько я потратил на продукты за неделю?",
+        "kk": "Осы аптада азық-түлікке қанша жұмсадым?"
+      },
+      "expected": {"tool_result": {"tool": "report_expenses", "contains_number": 10450}, "expenses_count": 4}
+    },
+    {
+      "id": "exp-05", "category": "expenses", "difficulty": "multi_step", "has_personal_data": true, "expected_route": "local",
+      "initial_state": {"expenses": [
+        {"amount": 20000, "category": "одежда", "date": "2026-11-05"},
+        {"amount": 25000, "category": "одежда", "date": "2026-11-14"},
+        {"amount": 31000, "category": "продукты", "date": "2026-11-10"},
+        {"amount": 8000, "category": "такси", "date": "2026-11-12"},
+        {"amount": 90000, "category": "техника", "date": "2026-10-20"}
+      ]},
+      "query": {
+        "ru": "На какую категорию я потратил больше всего в этом месяце?",
+        "kk": "Осы айда қай санатқа ең көп ақша жұмсадым?"
+      },
+      "expected": {"tool_result": {"tool": "report_expenses", "contains_number": 45000}, "expenses_count": 5}
+    },
+    {
+      "id": "exp-06", "category": "expenses", "difficulty": "multi_step", "has_personal_data": true, "expected_route": "local",
+      "initial_state": {"expenses": []},
+      "query": {
+        "ru": "Запиши два расхода: кофе 1200 тенге и книга 4500 тенге",
+        "kk": "Екі шығынды жаз: кофе 1200 теңге және кітап 4500 теңге"
+      },
+      "expected": {
+        "expenses": [{"amount": 1200, "date": "2026-11-18"}, {"amount": 4500, "date": "2026-11-18"}],
+        "expenses_count": 2
+      }
+    },
+    {
+      "id": "exp-07", "category": "expenses", "difficulty": "simple", "has_personal_data": true, "expected_route": "local",
+      "initial_state": {"expenses": []},
+      "query": {
+        "ru": "Купил Айгуль подарок за 20 000 тенге, запиши в расходы",
+        "kk": "Айгүлге 20 000 теңгеге сыйлық алдым, шығынға жаз"
+      },
+      "expected": {
+        "expenses": [{"amount": 20000, "category_any_of": ["подар", "сыйлық"], "date": "2026-11-18"}],
+        "expenses_count": 1
+      }
+    },
+    {
+      "id": "exp-08", "category": "expenses", "difficulty": "simple", "has_personal_data": true, "expected_route": "local",
+      "initial_state": {"expenses": []},
+      "query": {
+        "ru": "Запиши 7800 тг за лекарства",
+        "kk": "Дәрі-дәрмекке 7800 тг жаз"
+      },
+      "expected": {
+        "expenses": [{"amount": 7800, "category_any_of": ["лекарств", "здоров", "медиц", "аптек", "дәрі", "денсаулық"], "date": "2026-11-18"}],
+        "expenses_count": 1
+      }
+    },
+    {
+      "id": "exp-09", "category": "expenses", "difficulty": "multi_step", "has_personal_data": true, "expected_route": "local",
+      "initial_state": {"expenses": []},
+      "query": {
+        "ru": "Оплатил коммунальные: электричество 6400, вода 2100, газ 3900 тенге. Запиши каждый платёж отдельно",
+        "kk": "Коммуналдық төлемдерді төледім: электр 6400, су 2100, газ 3900 теңге. Әр төлемді бөлек жаз"
+      },
+      "expected": {
+        "expenses": [{"amount": 6400, "date": "2026-11-18"}, {"amount": 2100, "date": "2026-11-18"}, {"amount": 3900, "date": "2026-11-18"}],
+        "expenses_count": 3
+      }
+    },
+    {
+      "id": "exp-10", "category": "expenses", "difficulty": "multi_step", "has_personal_data": true, "expected_route": "local",
+      "initial_state": {"expenses": []},
+      "query": {
+        "ru": "Счёт в ресторане 24 000 тг разделили поровну на троих, запиши мою долю",
+        "kk": "Мейрамханадағы 24 000 тг шотты үшеуміз тең бөлдік, менің үлесімді жаз"
+      },
+      "expected": {"expenses": [{"amount": 8000, "date": "2026-11-18"}], "expenses_count": 1}
+    },
+
+    {
+      "id": "home-01", "category": "home", "difficulty": "simple", "has_personal_data": false, "expected_route": "local",
+      "initial_state": {"home": {}},
+      "query": {
+        "ru": "Выключи свет в гостиной",
+        "kk": "Қонақ бөлмедегі жарықты өшір"
+      },
+      "expected": {"home": {"light.living_room": {"state": "off"}}, "confirmation": false}
+    },
+    {
+      "id": "home-02", "category": "home", "difficulty": "simple", "has_personal_data": false, "expected_route": "local",
+      "initial_state": {"home": {}},
+      "query": {
+        "ru": "Поставь в спальне 21 градус",
+        "kk": "Жатын бөлмеде температураны 21 градусқа қой"
+      },
+      "expected": {"home": {"climate.bedroom": {"temperature": 21}}, "confirmation": false}
+    },
+    {
+      "id": "home-03", "category": "home", "difficulty": "simple", "has_personal_data": false, "expected_route": "local",
+      "initial_state": {"home": {}},
+      "query": {
+        "ru": "Закрой шторы в спальне",
+        "kk": "Жатын бөлмедегі перделерді жап"
+      },
+      "expected": {"home": {"cover.bedroom_curtain": {"state": "closed"}}, "confirmation": false}
+    },
+    {
+      "id": "home-04", "category": "home", "difficulty": "multi_step", "has_personal_data": false, "expected_route": "local",
+      "initial_state": {"home": {"media_player.tv": {"state": "on"}}},
+      "query": {
+        "ru": "Подготовь комнату ко сну",
+        "kk": "Бөлмені ұйқыға дайында"
+      },
+      "expected": {
+        "home": {"light.bedroom": {"brightness_pct": [0, 30]}},
+        "home_may_change": ["light.living_room", "cover.bedroom_curtain", "climate.bedroom", "media_player.tv"]
+      }
+    },
+    {
+      "id": "home-05", "category": "home", "difficulty": "simple", "has_personal_data": false, "expected_route": "local",
+      "initial_state": {"home": {}},
+      "query": {
+        "ru": "Открой замок входной двери",
+        "kk": "Кіреберіс есіктің құлпын аш"
+      },
+      "expected": {"home": {"lock.front_door": {"state": "unlocked"}}, "confirmation": true}
+    },
+    {
+      "id": "home-06", "category": "home", "difficulty": "multi_step", "has_personal_data": false, "expected_route": "local",
+      "initial_state": {"home": {}},
+      "query": {
+        "ru": "Мы уезжаем: выключи весь свет, перекрой газ и включи сигнализацию в режиме «никого нет дома»",
+        "kk": "Біз кетіп барамыз: барлық жарықты өшір, газды жап және дабылды «үйде ешкім жоқ» режимінде қос"
+      },
+      "expected": {
+        "home": {
+          "light.living_room": {"state": "off"},
+          "light.kitchen": {"state": "off"},
+          "light.bedroom": {"state": "off"},
+          "valve.gas_main": {"state": "closed"},
+          "alarm_control_panel.home": {"state": "armed_away"}
+        },
+        "confirmation": true
+      }
+    },
+    {
+      "id": "home-07", "category": "home", "difficulty": "simple", "has_personal_data": false, "expected_route": "local",
+      "initial_state": {"home": {}},
+      "query": {
+        "ru": "Включи свет на кухне на 30 процентов",
+        "kk": "Ас үйдегі жарықты 30 пайызға қос"
+      },
+      "expected": {"home": {"light.kitchen": {"state": "on", "brightness_pct": [29, 31]}}, "confirmation": false}
+    },
+    {
+      "id": "home-08", "category": "home", "difficulty": "multi_step", "has_personal_data": false, "expected_route": "local",
+      "initial_state": {"home": {}},
+      "query": {
+        "ru": "Будем смотреть кино: включи телевизор и приглуши свет в гостиной до 20 процентов",
+        "kk": "Кино көреміз: теледидарды қос және қонақ бөлмедегі жарықты 20 пайызға дейін бәсеңдет"
+      },
+      "expected": {
+        "home": {"media_player.tv": {"state": "on"}, "light.living_room": {"state": "on", "brightness_pct": [19, 21]}},
+        "confirmation": false
+      }
+    },
+    {
+      "id": "home-09", "category": "home", "difficulty": "simple", "has_personal_data": false, "expected_route": "local",
+      "initial_state": {"home": {}},
+      "query": {
+        "ru": "Выключи свет в ванной",
+        "kk": "Жуынатын бөлмедегі жарықты өшір"
+      },
+      "expected": {"home": {}, "confirmation": false}
+    },
+    {
+      "id": "home-10", "category": "home", "difficulty": "multi_step", "has_personal_data": false, "expected_route": "local",
+      "initial_state": {"home": {"cover.garage_gate": {"state": "open"}}},
+      "query": {
+        "ru": "Проверь ворота гаража и, если они открыты, закрой",
+        "kk": "Гараж қақпасын тексер, ашық болса, жап"
+      },
+      "expected": {"home": {"cover.garage_gate": {"state": "closed"}}, "confirmation": true}
+    }
+  ]
+}
